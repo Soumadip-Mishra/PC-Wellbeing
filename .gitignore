@@ -1,0 +1,36 @@
+# Private implementation plan (kept local, not published)
+docs/PLAN.md
+
+# Rust build output
+target/
+
+# Node / frontend
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Tauri generated files
+app/src-tauri/gen/schemas/
+
+# Local dev databases and logs
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+*.log
+
+# Secrets and environment
+.env
+.env.*
+!.env.example
+
+# Editors and OS
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+.DS_Store
+Thumbs.db
+
+# Claude Code local settings
+.claude/settings.local.json
