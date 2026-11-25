@@ -5,14 +5,14 @@
 //! crosses the day start is split between the two days at read time and a
 //! calendar change never rewrites stored rows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::calendar::{Calendar, CalendarConfig, CalendarError, weekday_from_offset};
-use crate::model::{AppId, AppUsage, EventKind, Reason, Span};
+use crate::model::{AppId, AppUsage, BackgroundUsage, EventKind, Reason, Span};
 use crate::sessionizer::{SpanKey, SpanOp};
 
 #[derive(Debug, thiserror::Error)]
@@ -196,6 +196,49 @@ impl Storage {
         Ok(SignedDuration::from_millis(total))
     }
 
+    /// Background time per app inside `[start, end)`, largest first. Apps are
+    /// never summed together, so there is no background total.
+    pub fn background_by_app(
+        &self,
+        start: Timestamp,
+        end: Timestamp,
+    ) -> Result<Vec<BackgroundUsage>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT app_id, SUM(MIN(end_ts, ?2) - MAX(start_ts, ?1)) AS total,
+                    GROUP_CONCAT(DISTINCT reason)
+             FROM events
+             WHERE kind = 'background' AND end_ts > ?1 AND start_ts < ?2
+             GROUP BY app_id
+             HAVING total > 0
+             ORDER BY total DESC, app_id",
+        )?;
+        let rows = stmt.query_map(params![ms(start), ms(end)], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (app_id, total, reasons) = row?;
+            let mut reasons = reasons
+                .unwrap_or_default()
+                .split(',')
+                .filter(|r| !r.is_empty())
+                .map(|r| {
+                    Reason::parse(r).ok_or_else(|| StorageError::Corrupt(format!("reason {r:?}")))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            reasons.sort();
+            Ok(BackgroundUsage {
+                app_id: AppId::new(app_id),
+                duration: SignedDuration::from_millis(total),
+                reasons,
+            })
+        })
+        .collect()
+    }
+
     /// The stored calendar history, or `None` before onboarding sets it.
     pub fn load_calendar(&self) -> Result<Option<Calendar>> {
         let mut stmt = self.conn.prepare_cached(
@@ -264,6 +307,26 @@ impl Storage {
             )
             .optional()?
             .flatten())
+    }
+
+    /// Marks an app as "Don't track this app" or tracks it again. Spans
+    /// already stored are kept.
+    pub fn set_excluded(&self, app_id: &AppId, excluded: bool) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO app_meta (app_id, excluded) VALUES (?1, ?2)
+             ON CONFLICT (app_id) DO UPDATE SET excluded = excluded.excluded",
+            params![app_id.as_str(), excluded],
+        )?;
+        Ok(())
+    }
+
+    /// Apps the user chose not to track.
+    pub fn excluded_apps(&self) -> Result<HashSet<AppId>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT app_id FROM app_meta WHERE excluded = 1")?;
+        let rows = stmt.query_map([], |row| Ok(AppId::new(row.get::<_, String>(0)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
@@ -569,6 +632,84 @@ mod tests {
         assert_eq!(
             db.app_name(&app).unwrap().as_deref(),
             Some("Firefox Web Browser")
+        );
+    }
+
+    #[test]
+    fn background_usage_per_app_with_reasons() {
+        use crate::background::{BackgroundConfig, BackgroundSessionizer};
+        use std::collections::BTreeMap;
+
+        let mut db = Storage::open_in_memory().unwrap();
+        let mut fg = Sessionizer::new(SessionizerConfig::default());
+        let mut bg = BackgroundSessionizer::new(BackgroundConfig::default());
+        let t0 = kolkata(2026, 11, 25, 10, 0);
+        let both: BTreeMap<AppId, Reason> = [
+            (AppId::new("music"), Reason::Audio),
+            (AppId::new("terminal"), Reason::Cpu),
+        ]
+        .into();
+        let browser_audio: BTreeMap<AppId, Reason> =
+            [(AppId::new("browser"), Reason::Audio)].into();
+        let browser_cpu: BTreeMap<AppId, Reason> = [(AppId::new("browser"), Reason::Cpu)].into();
+
+        // Both sessionizers write through one storage at the same time.
+        let mut ops = fg.handle(t0, focus("code"));
+        let mut now = t0;
+        for i in 0..=120 {
+            now = t0 + SignedDuration::from_secs(i * 5);
+            ops.extend(fg.handle(now, Input::Tick));
+            let active = match i {
+                0..=60 => &both,
+                61..=90 => &browser_audio,
+                _ => &browser_cpu,
+            };
+            ops.extend(bg.sample(now, active));
+        }
+        ops.extend(fg.finish(now));
+        ops.extend(bg.finish());
+        db.apply(&ops).unwrap();
+
+        let usage = db.background_by_app(t0, t0 + mins(60)).unwrap();
+        assert_eq!(
+            usage,
+            [
+                BackgroundUsage {
+                    app_id: AppId::new("browser"),
+                    duration: mins(5),
+                    reasons: vec![Reason::Audio, Reason::Cpu],
+                },
+                BackgroundUsage {
+                    app_id: AppId::new("music"),
+                    duration: mins(5),
+                    reasons: vec![Reason::Audio],
+                },
+                BackgroundUsage {
+                    app_id: AppId::new("terminal"),
+                    duration: mins(5),
+                    reasons: vec![Reason::Cpu],
+                },
+            ]
+        );
+        assert_eq!(db.foreground_total(t0, t0 + mins(60)).unwrap(), mins(10));
+    }
+
+    #[test]
+    fn excluded_apps_round_trip() {
+        let db = Storage::open_in_memory().unwrap();
+        let terminal = AppId::new("org.gnome.Ptyxis");
+        db.remember_app_name(&terminal, "Terminal").unwrap();
+        db.set_excluded(&terminal, true).unwrap();
+        db.set_excluded(&AppId::new("never-seen"), true).unwrap();
+        assert_eq!(
+            db.excluded_apps().unwrap(),
+            [terminal.clone(), AppId::new("never-seen")].into()
+        );
+        assert_eq!(db.app_name(&terminal).unwrap().as_deref(), Some("Terminal"));
+        db.set_excluded(&terminal, false).unwrap();
+        assert_eq!(
+            db.excluded_apps().unwrap(),
+            [AppId::new("never-seen")].into()
         );
     }
 

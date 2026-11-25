@@ -71,7 +71,7 @@ impl EventKind {
 }
 
 /// Why a background span counted. Foreground spans have no reason.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Reason {
     Audio,
     Cpu,
@@ -135,4 +135,13 @@ impl Span {
 pub struct AppUsage {
     pub app_id: AppId,
     pub duration: SignedDuration,
+}
+
+/// Background time for one app, with every reason it counted for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackgroundUsage {
+    pub app_id: AppId,
+    pub duration: SignedDuration,
+    /// Distinct reasons, in [`Reason`] order.
+    pub reasons: Vec<Reason>,
 }

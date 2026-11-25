@@ -1,15 +1,24 @@
-//! Per-OS sources of focus, idle and lock state.
+//! Per-OS sources of focus, idle and lock state, and of background activity.
 //!
 //! Each OS implements [`Platform`]; [`poll`] turns one round of readings into
-//! an [`Observed`] snapshot for the sessionizer. A failing source never stops
+//! an [`Observed`] snapshot for the sessionizer. [`BackgroundSource`] reports
+//! CPU and audio per app for background time. A failing source never stops
 //! tracking: it falls back to the safest reading and is reported in
-//! [`Health`] so the UI can show a banner.
+//! [`Health`] or [`BackgroundHealth`] so the UI can show a banner.
 
 #[cfg(target_os = "linux")]
 pub mod gnome;
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "linux")]
+pub mod linux_audio;
+#[cfg(target_os = "linux")]
+pub mod linux_proc;
 
+use std::collections::{BTreeSet, HashSet};
 use std::time::Duration;
 
+use crate::background::Activity;
 use crate::model::{AppId, Focus};
 use crate::sessionizer::Observed;
 
@@ -72,6 +81,66 @@ pub struct Reading {
     pub observed: Observed,
     pub window: Option<Window>,
     pub health: Health,
+}
+
+impl Reading {
+    /// Counts the focused app as keeping the session active while it plays
+    /// audio, so music or a video with no input still counts as foreground.
+    pub fn credit_audio(&mut self, playing: &BTreeSet<AppId>) {
+        let obs = &mut self.observed;
+        if obs.idle
+            && !obs.locked
+            && obs
+                .focus
+                .as_ref()
+                .is_some_and(|f| playing.contains(&f.app_id))
+        {
+            obs.keep_awake = true;
+        }
+    }
+
+    /// Drops the focused app when the user chose not to track it, so its
+    /// time is not recorded at all.
+    pub fn exclude(&mut self, excluded: &HashSet<AppId>) {
+        if self
+            .observed
+            .focus
+            .as_ref()
+            .is_some_and(|f| excluded.contains(&f.app_id))
+        {
+            self.observed.focus = None;
+            self.observed.keep_awake = false;
+        }
+    }
+}
+
+/// Which background sources failed in the last sample.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BackgroundHealth {
+    pub cpu: Option<PlatformError>,
+    pub audio: Option<PlatformError>,
+}
+
+impl BackgroundHealth {
+    pub fn is_ok(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+/// One background sample.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BackgroundReading {
+    pub activity: Activity,
+    pub health: BackgroundHealth,
+}
+
+/// Per-app CPU and audio for background time. A failing source reads as no
+/// activity, so it can lose background time but never invent it.
+pub trait BackgroundSource {
+    /// CPU per app since the previous sample and the apps playing audio now.
+    fn sample(&mut self) -> BackgroundReading;
+    /// Apps playing audio now; cheap enough to ask on every focus poll.
+    fn playing(&mut self) -> Result<BTreeSet<AppId>, PlatformError>;
 }
 
 /// Reads every source once.
@@ -204,6 +273,38 @@ mod tests {
             r.health.focus,
             Some(PlatformError("extension missing".into()))
         );
+    }
+
+    #[test]
+    fn audio_keeps_only_the_focused_app_awake() {
+        let mut p = Fake {
+            window: Some(Ok(Some(firefox()))),
+            idle: Some(Ok(THRESHOLD)),
+            ..Fake::default()
+        };
+        let mut r = poll(&mut p, THRESHOLD);
+        r.credit_audio(&[AppId::new("music")].into());
+        assert!(!r.observed.keep_awake);
+        r.credit_audio(&[AppId::new("firefox")].into());
+        assert!(r.observed.keep_awake);
+
+        p.locked = Some(Ok(true));
+        let mut r = poll(&mut p, THRESHOLD);
+        r.credit_audio(&[AppId::new("firefox")].into());
+        assert!(!r.observed.keep_awake, "a locked screen never counts");
+    }
+
+    #[test]
+    fn excluded_focus_is_dropped() {
+        let mut p = Fake {
+            window: Some(Ok(Some(firefox()))),
+            ..Fake::default()
+        };
+        let mut r = poll(&mut p, THRESHOLD);
+        r.exclude(&[AppId::new("code")].into());
+        assert_eq!(r.observed.focus, Some(firefox().focus));
+        r.exclude(&[AppId::new("firefox")].into());
+        assert_eq!(r.observed.focus, None);
     }
 
     #[test]

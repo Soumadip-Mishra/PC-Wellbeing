@@ -19,13 +19,17 @@ use jiff::{SignedDuration, Timestamp};
 use crate::model::{EventKind, Focus, Span};
 
 /// Identifies an open span between [`SpanOp::Open`] and its later ops.
+///
+/// The foreground sessionizer counts keys up from 0 and the background one
+/// from 2^63, so one storage can apply ops from both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SpanKey(pub u64);
 
 /// A change for the storage layer to apply.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpanOp {
-    /// Insert a new span; `span.end == span.start`.
+    /// Insert a new span. Foreground spans open with `span.end == span.start`;
+    /// background spans open already covering the sample that started them.
     Open { key: SpanKey, span: Span },
     /// Move the open span's end forward; it is still running.
     Extend { key: SpanKey, end: Timestamp },
