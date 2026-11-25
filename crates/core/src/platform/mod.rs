@@ -141,6 +141,9 @@ pub trait BackgroundSource {
     fn sample(&mut self) -> BackgroundReading;
     /// Apps playing audio now; cheap enough to ask on every focus poll.
     fn playing(&mut self) -> Result<BTreeSet<AppId>, PlatformError>;
+    /// Tells the source which process owns the focused window, so apps that
+    /// run outside an app scope of their own can still be attributed.
+    fn window_focused(&mut self, window: &Window);
 }
 
 /// Reads every source once.

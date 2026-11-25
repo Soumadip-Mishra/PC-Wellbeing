@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use super::linux_audio::{AudioMonitor, AudioOwner};
 use super::linux_proc::{Attributor, CpuMeter};
-use super::{BackgroundHealth, BackgroundReading, BackgroundSource, PlatformError};
+use super::{BackgroundHealth, BackgroundReading, BackgroundSource, PlatformError, Window};
 use crate::background::Activity;
 use crate::model::AppId;
 
@@ -29,6 +29,7 @@ impl LinuxBackground {
 
 impl BackgroundSource for LinuxBackground {
     fn sample(&mut self) -> BackgroundReading {
+        self.attributor.forget_exited_windows();
         let mut health = BackgroundHealth::default();
         let cpu = self.cpu.sample(&mut self.attributor).unwrap_or_else(|e| {
             health.cpu = Some(e);
@@ -53,5 +54,15 @@ impl BackgroundSource for LinuxBackground {
                 AudioOwner::Pid(pid) => self.attributor.app_for_pid(pid),
             })
             .collect())
+    }
+
+    fn window_focused(&mut self, window: &Window) {
+        let app = &window.focus.app_id;
+        if let Some(pid) = window.pid
+            && !app.is_system()
+            && app != &AppId::unknown()
+        {
+            self.attributor.learn_window(pid, app);
+        }
     }
 }

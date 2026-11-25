@@ -3,6 +3,7 @@
   "name": "PC Wellbeing",
   "description": "Tells the PC Wellbeing app which app is focused. Shipped inside PC Wellbeing; it does nothing on its own and never touches the network.",
   "shell-version": ["46", "47", "48", "49", "50"],
+  "session-modes": ["user", "unlock-dialog"],
   "url": "https://github.com/Soumadip-Mishra/PC-Wellbeing",
-  "version-name": "0.1.0"
+  "version-name": "0.1.1"
 }

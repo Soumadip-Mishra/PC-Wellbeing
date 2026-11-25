@@ -12,6 +12,14 @@
 //! the terminal, so a `cargo build` in that tab lands on the terminal.
 //! Services with no app ancestor, such as PipeWire or the file indexer, are
 //! ignored.
+//!
+//! Apps started by D-Bus activation, such as Ptyxis, get no scope of their
+//! own: they run inside the session bus's `dbus.service` next to unrelated
+//! services. They are recognized by the processes that own focused windows
+//! ([`Attributor::learn_window`]), which the process-tree walk falls back to
+//! when no cgroup names an app. Their own processes' CPU cannot be told apart
+//! from the bus's, but the work they start in their own units, such as a
+//! terminal tab's `ptyxis-spawn-*.scope`, is counted.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -191,6 +199,9 @@ pub struct Attributor {
     /// `/user.slice/user-1000.slice/user@1000.service`.
     manager: String,
     desktop: DesktopIds,
+    /// Processes that own a window, with their start time (so a reused PID
+    /// is not mistaken for the window's process) and the window's app.
+    windows: HashMap<u32, (u64, AppId)>,
 }
 
 impl Attributor {
@@ -223,6 +234,7 @@ impl Attributor {
             proc_root,
             manager,
             desktop,
+            windows: HashMap::new(),
         };
         if !attributor.manager_dir().is_dir() {
             return Err(PlatformError(format!(
@@ -256,8 +268,8 @@ impl Attributor {
         None
     }
 
-    /// The app a process belongs to: its own cgroup's app, or else the
-    /// nearest ancestor process's.
+    /// The app a process belongs to: its own cgroup's app, or the app of
+    /// the window it owns, or else the nearest ancestor process's.
     pub fn app_for_pid(&mut self, pid: u32) -> Option<AppId> {
         let init = format!("{}/init.scope", self.manager);
         let mut pid = pid;
@@ -266,11 +278,50 @@ impl Attributor {
             if cgroup == init || !cgroup.starts_with(&self.manager) {
                 return None;
             }
+            // Scopes come first: a browser's main process owns the windows of
+            // its web apps too, and must stay the browser.
             if let Some(app) = self.app_for_cgroup(&cgroup) {
+                return Some(app);
+            }
+            if let Some(app) = self.window_app(pid) {
                 return Some(app);
             }
             pid = self.parent_of(pid).filter(|&ppid| ppid > 1)?;
         }
+        None
+    }
+
+    /// Remembers that process `pid` owns a focused window of `app`.
+    pub fn learn_window(&mut self, pid: u32, app: &AppId) {
+        if self
+            .windows
+            .get(&pid)
+            .is_some_and(|(_, known)| known == app)
+        {
+            return;
+        }
+        if let Some(start) = self.start_time(pid) {
+            self.windows.insert(pid, (start, app.clone()));
+        }
+    }
+
+    /// Drops window processes that have exited.
+    pub fn forget_exited_windows(&mut self) {
+        let alive: Vec<u32> = self
+            .windows
+            .iter()
+            .filter(|(pid, (start, _))| self.start_time(**pid) == Some(*start))
+            .map(|(pid, _)| *pid)
+            .collect();
+        self.windows.retain(|pid, _| alive.contains(pid));
+    }
+
+    fn window_app(&mut self, pid: u32) -> Option<AppId> {
+        let (start, app) = self.windows.get(&pid)?;
+        if self.start_time(pid) == Some(*start) {
+            return Some(app.clone());
+        }
+        self.windows.remove(&pid);
         None
     }
 
@@ -289,16 +340,16 @@ impl Attributor {
     }
 
     /// The app of a unit that does not name one, such as a terminal tab's
-    /// `vte-spawn-*.scope`, from the parent of one of its processes.
-    /// `None` when the unit has no processes to judge by yet.
-    fn owner_of_unit(&mut self, path: &str) -> Option<Option<AppId>> {
+    /// `vte-spawn-*.scope`, from one of its processes: the window it owns, or
+    /// else its parent's app.
+    fn owner_of_unit(&mut self, path: &str) -> Option<AppId> {
         let procs = fs::read_to_string(self.cgroup_dir(path).join("cgroup.procs")).ok()?;
         let pid: u32 = procs.lines().find_map(|line| line.trim().parse().ok())?;
-        Some(
-            self.parent_of(pid)
-                .filter(|&ppid| ppid > 1)
-                .and_then(|ppid| self.app_for_pid(ppid)),
-        )
+        if let Some(app) = self.window_app(pid) {
+            return Some(app);
+        }
+        let ppid = self.parent_of(pid).filter(|&ppid| ppid > 1)?;
+        self.app_for_pid(ppid)
     }
 
     fn cgroup_of(&self, pid: u32) -> Option<String> {
@@ -309,11 +360,21 @@ impl Attributor {
     }
 
     fn parent_of(&self, pid: u32) -> Option<u32> {
+        self.stat_field(pid, 1)
+    }
+
+    /// When the process started, in clock ticks since boot.
+    fn start_time(&self, pid: u32) -> Option<u64> {
+        self.stat_field(pid, 19)
+    }
+
+    /// Field `index` of `/proc/<pid>/stat`, counting the state field as 0.
+    fn stat_field<T: std::str::FromStr>(&self, pid: u32, index: usize) -> Option<T> {
         let stat = fs::read_to_string(self.proc_root.join(pid.to_string()).join("stat")).ok()?;
         // The command name may contain spaces and parentheses, so fields are
-        // counted from the last ')': state, then the parent PID.
+        // counted from the last ')'.
         let (_, fields) = stat.rsplit_once(')')?;
-        fields.split_whitespace().nth(1)?.parse().ok()
+        fields.split_whitespace().nth(index)?.parse().ok()
     }
 }
 
@@ -337,8 +398,10 @@ fn read_usage_usec(dir: &Path) -> Option<u64> {
 pub struct CpuMeter {
     /// `usage_usec` of every unit at the last sample.
     previous: HashMap<String, u64>,
-    /// Apps of units that do not name one, worked out once per unit.
-    owners: HashMap<String, Option<AppId>>,
+    /// Apps of units that do not name one, kept once found. Units with no
+    /// app yet are asked again each sample, since the window that explains
+    /// them may be focused later.
+    owners: HashMap<String, AppId>,
     last: Option<Instant>,
 }
 
@@ -416,14 +479,14 @@ impl CpuMeter {
                 units.push((path, Some(app)));
             } else if name.ends_with(".scope") || name.ends_with(".service") {
                 let owner = match self.owners.get(&path) {
-                    Some(owner) => owner.clone(),
-                    None => match attributor.owner_of_unit(&path) {
-                        Some(owner) => {
-                            self.owners.insert(path.clone(), owner.clone());
-                            owner
+                    Some(owner) => Some(owner.clone()),
+                    None => {
+                        let owner = attributor.owner_of_unit(&path);
+                        if let Some(app) = &owner {
+                            self.owners.insert(path.clone(), app.clone());
                         }
-                        None => None,
-                    },
+                        owner
+                    }
                 };
                 units.push((path, owner));
             } else if let Ok(children) = fs::read_dir(entry.path()) {
@@ -548,11 +611,18 @@ mod tests {
         }
 
         fn process(&self, pid: u32, ppid: u32, cgroup: &str) {
+            self.process_started(pid, ppid, cgroup, 5000);
+        }
+
+        fn process_started(&self, pid: u32, ppid: u32, cgroup: &str, start: u64) {
             let dir = self.root.join("proc").join(pid.to_string());
             fs::create_dir_all(&dir).unwrap();
             fs::write(
                 dir.join("stat"),
-                format!("{pid} (odd (name) x) S {ppid} {pid} {pid} 0 -1\n"),
+                format!(
+                    "{pid} (odd (name) x) S {ppid} {pid} {pid} 0 -1 4194304 \
+                     0 0 0 0 0 0 0 0 20 0 1 0 {start} 0 0\n"
+                ),
             )
             .unwrap();
             fs::write(dir.join("cgroup"), format!("0::{cgroup}\n")).unwrap();
@@ -669,6 +739,53 @@ mod tests {
         for (app, percent) in &expected {
             assert!((cpu[app] - percent).abs() < 1e-9, "{app}: {}", cpu[app]);
         }
+    }
+
+    #[test]
+    fn dbus_activated_terminal_is_found_through_its_window() {
+        // Ptyxis started by D-Bus activation: the terminal and its agent run
+        // in the bus's service next to the bus itself, and each tab gets a
+        // `ptyxis-spawn-*.scope`.
+        let f = Fixture::new();
+        let bus = format!("{MANAGER}/session.slice/dbus.service");
+        let tab = format!("{APPS}/ptyxis-spawn-b1b34f8c.scope");
+        f.unit(&bus, &[799, 800, 801]);
+        f.unit(&tab, &[802, 803]);
+        f.process(799, 1000, &bus);
+        f.process(800, 1000, &bus);
+        f.process(801, 800, &bus);
+        f.process(802, 801, &tab);
+        f.process(803, 802, &tab);
+        let ptyxis = AppId::new("org.gnome.Ptyxis");
+        let mut a = f.attributor();
+        let mut meter = CpuMeter::new();
+        let t0 = Instant::now();
+        meter.sample_at(&mut a, t0).unwrap();
+        f.usage(&tab, 1_000_000);
+        f.usage(&bus, 1_000_000);
+
+        // Before its window is focused, nothing can be said.
+        assert_eq!(a.app_for_pid(803), None);
+        let cpu = meter
+            .sample_at(&mut a, t0 + Duration::from_secs(5))
+            .unwrap();
+        assert!(cpu.is_empty(), "{cpu:?}");
+
+        a.learn_window(800, &ptyxis);
+        assert_eq!(a.app_for_pid(803), Some(ptyxis.clone()));
+        assert_eq!(a.app_for_pid(799), None, "the bus itself is no app");
+        f.usage(&tab, 3_000_000);
+        f.usage(&bus, 9_000_000);
+        let cpu = meter
+            .sample_at(&mut a, t0 + Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(cpu.len(), 1, "the shared bus service stays unattributed");
+        assert!((cpu[&ptyxis] - 40.0).abs() < 1e-9, "{cpu:?}");
+
+        // The terminal exits and its PID is reused by another process.
+        f.process_started(800, 1000, &bus, 9999);
+        a.forget_exited_windows();
+        assert_eq!(a.app_for_pid(801), None);
     }
 
     #[test]

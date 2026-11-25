@@ -286,6 +286,9 @@ fn track(db: &mut Storage, calendar: &Calendar, options: &TrackOptions) -> Resul
         let now = Timestamp::now();
         let mut reading = platform::poll(&mut gnome, threshold);
         reading.exclude(&excluded);
+        if let (Some(source), Some(window)) = (&mut background, &reading.window) {
+            source.window_focused(window);
+        }
         if reading.observed.idle
             && let Some(source) = &mut background
             && let Ok(playing) = source.playing()
