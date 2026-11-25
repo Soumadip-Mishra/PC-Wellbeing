@@ -1,0 +1,16 @@
+[package]
+name = "pcw-core"
+description = "Tracking, sessionizing and storage logic for PC Wellbeing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pcw_core"
+
+[dependencies]
+jiff = "1.0.3"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+thiserror = "2.0.21"

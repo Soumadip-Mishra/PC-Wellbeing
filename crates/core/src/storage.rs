@@ -1,0 +1,543 @@
+//! SQLite storage: schema, migrations, span writes and aggregate queries.
+//!
+//! Timestamps are stored as UTC milliseconds since the Unix epoch. Spans are
+//! stored whole; queries clip them to the requested range, so a session that
+//! crosses the day start is split between the two days at read time and a
+//! calendar change never rewrites stored rows.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use jiff::{SignedDuration, Timestamp};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+use crate::calendar::{Calendar, CalendarConfig, CalendarError, weekday_from_offset};
+use crate::model::{AppId, AppUsage, EventKind, Reason, Span};
+use crate::sessionizer::{SpanKey, SpanOp};
+
+#[derive(Debug, thiserror::Error)]
+pub enum StorageError {
+    #[error("database error")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("could not prepare the database file")]
+    Io(#[from] std::io::Error),
+    #[error("stored calendar setting is invalid")]
+    Calendar(#[from] CalendarError),
+    #[error("no open span for {0:?}")]
+    UnknownSpan(SpanKey),
+    #[error("invalid stored value: {0}")]
+    Corrupt(String),
+    #[error("database schema version {0} is newer than this app supports")]
+    TooNew(i64),
+}
+
+pub type Result<T, E = StorageError> = std::result::Result<T, E>;
+
+/// Schema migrations; entry `i` upgrades `user_version` from `i` to `i + 1`.
+const MIGRATIONS: &[&str] = &[r"
+    CREATE TABLE events (
+        id       INTEGER PRIMARY KEY,
+        start_ts INTEGER NOT NULL,
+        end_ts   INTEGER NOT NULL,
+        app_id   TEXT    NOT NULL,
+        kind     TEXT    NOT NULL CHECK (kind IN ('foreground', 'background')),
+        reason   TEXT             CHECK (reason IN ('audio', 'cpu', 'net')),
+        title    TEXT,
+        CHECK (end_ts >= start_ts)
+    );
+    CREATE INDEX events_end_ts ON events (end_ts);
+
+    CREATE TABLE calendar_config (
+        effective_from INTEGER PRIMARY KEY,
+        time_zone      TEXT    NOT NULL,
+        day_start      INTEGER NOT NULL CHECK (day_start BETWEEN 0 AND 1439),
+        week_start     INTEGER NOT NULL CHECK (week_start BETWEEN 0 AND 6)
+    );
+
+    CREATE TABLE app_meta (
+        app_id       TEXT PRIMARY KEY,
+        display_name TEXT,
+        icon_path    TEXT,
+        category     TEXT,
+        excluded     INTEGER NOT NULL DEFAULT 0 CHECK (excluded IN (0, 1))
+    );
+
+    CREATE TABLE settings (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+"];
+
+pub struct Storage {
+    conn: Connection,
+    open_rows: HashMap<SpanKey, i64>,
+}
+
+impl Storage {
+    /// Opens or creates the database at `path`. On Unix the file is
+    /// readable and writable by its owner only (0600).
+    pub fn open(path: &Path) -> Result<Self> {
+        restrict_permissions(path)?;
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(mut conn: Connection) -> Result<Self> {
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        migrate(&mut conn)?;
+        Ok(Self {
+            conn,
+            open_rows: HashMap::new(),
+        })
+    }
+
+    /// Applies sessionizer ops in one transaction.
+    pub fn apply(&mut self, ops: &[SpanOp]) -> Result<()> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        for op in ops {
+            match op {
+                SpanOp::Open { key, span } => {
+                    let id = insert_span(&tx, span)?;
+                    self.open_rows.insert(*key, id);
+                }
+                SpanOp::Extend { key, end } => {
+                    let id = *self
+                        .open_rows
+                        .get(key)
+                        .ok_or(StorageError::UnknownSpan(*key))?;
+                    set_end(&tx, id, *end)?;
+                }
+                SpanOp::Close { key, end } => {
+                    let id = self
+                        .open_rows
+                        .remove(key)
+                        .ok_or(StorageError::UnknownSpan(*key))?;
+                    set_end(&tx, id, *end)?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Spans overlapping `[start, end)`, unclipped, oldest first.
+    pub fn spans(&self, start: Timestamp, end: Timestamp) -> Result<Vec<Span>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT start_ts, end_ts, app_id, kind, reason, title FROM events
+             WHERE end_ts > ?1 AND start_ts < ?2
+             ORDER BY start_ts, id",
+        )?;
+        let rows = stmt.query_map(params![ms(start), ms(end)], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (start, end, app_id, kind, reason, title) = row?;
+            Ok(Span {
+                start: from_ms(start)?,
+                end: from_ms(end)?,
+                app_id: AppId::new(app_id),
+                kind: EventKind::parse(&kind)
+                    .ok_or_else(|| StorageError::Corrupt(format!("event kind {kind:?}")))?,
+                reason: reason
+                    .map(|r| {
+                        Reason::parse(&r)
+                            .ok_or_else(|| StorageError::Corrupt(format!("reason {r:?}")))
+                    })
+                    .transpose()?,
+                title,
+            })
+        })
+        .collect()
+    }
+
+    /// Foreground time per app inside `[start, end)`, largest first.
+    pub fn foreground_by_app(&self, start: Timestamp, end: Timestamp) -> Result<Vec<AppUsage>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT app_id, SUM(MIN(end_ts, ?2) - MAX(start_ts, ?1)) AS total
+             FROM events
+             WHERE kind = 'foreground' AND end_ts > ?1 AND start_ts < ?2
+             GROUP BY app_id
+             HAVING total > 0
+             ORDER BY total DESC, app_id",
+        )?;
+        let rows = stmt.query_map(params![ms(start), ms(end)], |row| {
+            Ok(AppUsage {
+                app_id: AppId::new(row.get::<_, String>(0)?),
+                duration: SignedDuration::from_millis(row.get(1)?),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Total foreground time inside `[start, end)`.
+    pub fn foreground_total(&self, start: Timestamp, end: Timestamp) -> Result<SignedDuration> {
+        let total: i64 = self.conn.query_row(
+            "SELECT COALESCE(SUM(MIN(end_ts, ?2) - MAX(start_ts, ?1)), 0)
+             FROM events
+             WHERE kind = 'foreground' AND end_ts > ?1 AND start_ts < ?2",
+            params![ms(start), ms(end)],
+            |row| row.get(0),
+        )?;
+        Ok(SignedDuration::from_millis(total))
+    }
+
+    /// The stored calendar history, or `None` before onboarding sets it.
+    pub fn load_calendar(&self) -> Result<Option<Calendar>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT effective_from, time_zone, day_start, week_start
+             FROM calendar_config ORDER BY effective_from",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })?;
+        let mut history = Vec::new();
+        for row in rows {
+            let (from, zone, day_start, week_start) = row?;
+            let day_start = u16::try_from(day_start)
+                .map_err(|_| StorageError::Corrupt(format!("day start {day_start}")))?;
+            let config = CalendarConfig::new(&zone, day_start, weekday_from_offset(week_start)?)?;
+            history.push((from_ms(from)?, config));
+        }
+        Ok(Calendar::from_history(history))
+    }
+
+    /// Replaces the stored calendar history with `calendar`'s.
+    pub fn save_calendar(&mut self, calendar: &Calendar) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM calendar_config", [])?;
+        for (from, config) in calendar.history() {
+            tx.execute(
+                "INSERT INTO calendar_config (effective_from, time_zone, day_start, week_start)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    ms(from),
+                    config.time_zone(),
+                    config.day_start_minutes(),
+                    config.week_start().to_monday_zero_offset(),
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+}
+
+fn migrate(conn: &mut Connection) -> Result<()> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let latest = MIGRATIONS.len() as i64;
+    if version > latest {
+        return Err(StorageError::TooNew(version));
+    }
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", i as i64 + 1)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+fn insert_span(tx: &Transaction<'_>, span: &Span) -> Result<i64> {
+    tx.execute(
+        "INSERT INTO events (start_ts, end_ts, app_id, kind, reason, title)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            ms(span.start),
+            ms(span.end),
+            span.app_id.as_str(),
+            span.kind.as_str(),
+            span.reason.map(Reason::as_str),
+            span.title,
+        ],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+fn set_end(tx: &Transaction<'_>, id: i64, end: Timestamp) -> Result<()> {
+    tx.execute(
+        "UPDATE events SET end_ts = MAX(start_ts, ?2) WHERE id = ?1",
+        params![id, ms(end)],
+    )?;
+    Ok(())
+}
+
+fn ms(ts: Timestamp) -> i64 {
+    ts.as_millisecond()
+}
+
+fn from_ms(value: i64) -> Result<Timestamp> {
+    Timestamp::from_millisecond(value)
+        .map_err(|_| StorageError::Corrupt(format!("timestamp {value}")))
+}
+
+#[cfg(unix)]
+fn restrict_permissions(path: &Path) -> std::io::Result<()> {
+    use std::fs::{OpenOptions, Permissions};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    // Create the file with 0600 before SQLite opens it, and tighten an
+    // existing file too. SQLite gives the -wal and -shm files the same mode.
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn restrict_permissions(_path: &Path) -> std::io::Result<()> {
+    // The per-user data folder already limits access on Windows.
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::calendar::CalendarConfig;
+    use crate::model::{Focus, Reason};
+    use crate::sessionizer::{Input, Sessionizer, SessionizerConfig};
+    use jiff::civil::{Weekday, date};
+    use jiff::tz::TimeZone;
+
+    fn kolkata(y: i16, mo: i8, d: i8, h: i8, mi: i8) -> Timestamp {
+        TimeZone::get("Asia/Kolkata")
+            .unwrap()
+            .to_timestamp(date(y, mo, d).at(h, mi, 0, 0))
+            .unwrap()
+    }
+
+    fn mins(m: i64) -> SignedDuration {
+        SignedDuration::from_mins(m)
+    }
+
+    fn focus(app: &str) -> Input {
+        Input::Focus(Some(Focus::app(AppId::new(app))))
+    }
+
+    /// A unique scratch file under the system temp dir, removed on drop.
+    struct TempDb(std::path::PathBuf);
+
+    impl TempDb {
+        fn new(name: &str) -> Self {
+            let nanos = Timestamp::now().as_nanosecond();
+            let dir = std::env::temp_dir().join(format!("pcw-test-{}-{nanos}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir.join(name))
+        }
+    }
+
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            if let Some(dir) = self.0.parent() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    #[test]
+    fn session_splits_across_day_start() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let mut s = Sessionizer::new(SessionizerConfig::default());
+        let start = kolkata(2026, 11, 25, 3, 30);
+        let mut ops = s.handle(start, focus("code"));
+        let mut now = start;
+        while now < start + mins(60) {
+            now += SignedDuration::from_secs(5);
+            ops.extend(s.handle(now, Input::Tick));
+        }
+        ops.extend(s.finish(now));
+        db.apply(&ops).unwrap();
+
+        let cal = Calendar::new(CalendarConfig::new("Asia/Kolkata", 240, Weekday::Monday).unwrap());
+        let before = cal.day_range(date(2026, 11, 24));
+        let after = cal.day_range(date(2026, 11, 25));
+        assert_eq!(
+            db.foreground_total(before.start, before.end).unwrap(),
+            mins(30)
+        );
+        assert_eq!(
+            db.foreground_total(after.start, after.end).unwrap(),
+            mins(30)
+        );
+        assert_eq!(db.spans(before.start, after.end).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn per_app_totals_are_sorted_and_clipped() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let mut s = Sessionizer::new(SessionizerConfig {
+            max_gap: SignedDuration::MAX,
+            ..SessionizerConfig::default()
+        });
+        let t0 = kolkata(2026, 11, 25, 10, 0);
+        let mut ops = s.handle(t0, focus("firefox"));
+        ops.extend(s.handle(t0 + mins(40), focus("code")));
+        ops.extend(s.handle(t0 + mins(50), focus("firefox")));
+        ops.extend(s.finish(t0 + mins(60)));
+        db.apply(&ops).unwrap();
+
+        let usage = db.foreground_by_app(t0, t0 + mins(60)).unwrap();
+        assert_eq!(
+            usage,
+            [
+                AppUsage {
+                    app_id: AppId::new("firefox"),
+                    duration: mins(50)
+                },
+                AppUsage {
+                    app_id: AppId::new("code"),
+                    duration: mins(10)
+                },
+            ]
+        );
+        let clipped = db.foreground_by_app(t0 + mins(30), t0 + mins(45)).unwrap();
+        assert_eq!(clipped[0].duration, mins(10));
+        assert_eq!(clipped[1].duration, mins(5));
+    }
+
+    #[test]
+    fn spans_round_trip_all_fields() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let t0 = kolkata(2026, 11, 25, 10, 0);
+        let span = Span {
+            start: t0,
+            end: t0,
+            app_id: AppId::new("org.gnome.Music"),
+            kind: EventKind::Background,
+            reason: Some(Reason::Audio),
+            title: Some("Song".into()),
+        };
+        let key = SpanKey(7);
+        db.apply(&[
+            SpanOp::Open {
+                key,
+                span: span.clone(),
+            },
+            SpanOp::Close {
+                key,
+                end: t0 + mins(3),
+            },
+        ])
+        .unwrap();
+        let stored = db.spans(t0, t0 + mins(10)).unwrap();
+        assert_eq!(
+            stored,
+            [Span {
+                end: t0 + mins(3),
+                ..span
+            }]
+        );
+        assert!(matches!(
+            db.apply(&[SpanOp::Extend { key, end: t0 }]),
+            Err(StorageError::UnknownSpan(_))
+        ));
+    }
+
+    #[test]
+    fn crash_leaves_span_at_last_flush() {
+        let tmp = TempDb::new("crash.db");
+        let t0 = kolkata(2026, 11, 25, 10, 0);
+        {
+            let mut db = Storage::open(&tmp.0).unwrap();
+            let mut s = Sessionizer::new(SessionizerConfig::default());
+            let mut now = t0;
+            db.apply(&s.handle(now, focus("code"))).unwrap();
+            // Run for 75 s, then "crash" without finish(): flushes at 30 and 60.
+            for _ in 0..15 {
+                now += SignedDuration::from_secs(5);
+                db.apply(&s.handle(now, Input::Tick)).unwrap();
+            }
+        }
+        let db = Storage::open(&tmp.0).unwrap();
+        let spans = db.spans(t0, t0 + mins(120)).unwrap();
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].end, t0 + SignedDuration::from_secs(60));
+        assert_eq!(
+            db.foreground_total(t0, t0 + mins(120)).unwrap(),
+            SignedDuration::from_secs(60)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn database_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDb::new("private.db");
+        Storage::open(&tmp.0).unwrap();
+        let mode = std::fs::metadata(&tmp.0).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn calendar_and_settings_persist() {
+        let tmp = TempDb::new("cal.db");
+        let k = "Asia/Kolkata";
+        let mut cal = Calendar::new(CalendarConfig::new(k, 240, Weekday::Monday).unwrap());
+        cal.schedule_change(
+            kolkata(2026, 11, 25, 12, 0),
+            CalendarConfig::new(k, 360, Weekday::Monday).unwrap(),
+        );
+        {
+            let mut db = Storage::open(&tmp.0).unwrap();
+            assert!(db.load_calendar().unwrap().is_none());
+            db.save_calendar(&cal).unwrap();
+            db.set_setting("idle_threshold_secs", "300").unwrap();
+            db.set_setting("idle_threshold_secs", "600").unwrap();
+        }
+        let db = Storage::open(&tmp.0).unwrap();
+        let loaded = db.load_calendar().unwrap().unwrap();
+        let monday = date(2026, 11, 30);
+        assert_eq!(loaded.day_range(monday), cal.day_range(monday));
+        assert_eq!(
+            db.setting("idle_threshold_secs").unwrap().as_deref(),
+            Some("600")
+        );
+        assert_eq!(db.setting("missing").unwrap(), None);
+    }
+
+    #[test]
+    fn rejects_newer_schema() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", 99).unwrap();
+        assert!(matches!(Storage::init(conn), Err(StorageError::TooNew(99))));
+    }
+}
