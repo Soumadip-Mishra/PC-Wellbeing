@@ -1,0 +1,13 @@
+[package]
+name = "pcw-cli"
+description = "Command-line tracker and inspector for PC Wellbeing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+jiff = "1.0.3"
+pcw-core = { path = "../core" }

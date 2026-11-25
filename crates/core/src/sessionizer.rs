@@ -49,6 +49,18 @@ pub enum Input {
     Tick,
 }
 
+/// Everything a polling backend reports at once.
+///
+/// Idle comes only from the platform's idle monitor: a focus change is not
+/// treated as input, because a window can grab focus while the user is away.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Observed {
+    pub focus: Option<Focus>,
+    pub idle: bool,
+    pub locked: bool,
+    pub keep_awake: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionizerConfig {
     /// How often an open span's end is written to storage.
@@ -113,8 +125,29 @@ impl Sessionizer {
         self.open.as_ref().map(|o| &o.focus)
     }
 
-    /// Applies one observation made at `now` and returns the storage ops.
+    /// Applies one change observed at `now` and returns the storage ops.
     pub fn handle(&mut self, now: Timestamp, input: Input) -> Vec<SpanOp> {
+        self.step(now, |s| match input {
+            Input::Focus(focus) => s.focus = s.strip_title(focus),
+            Input::Idle(idle) => s.idle = idle,
+            Input::Locked(locked) => s.locked = locked,
+            Input::KeepAwake(on) => s.keep_awake = on,
+            Input::Tick => {}
+        })
+    }
+
+    /// Applies a full snapshot of the session state taken at `now`, as a
+    /// polling backend reports it, and returns the storage ops.
+    pub fn observe(&mut self, now: Timestamp, state: Observed) -> Vec<SpanOp> {
+        self.step(now, |s| {
+            s.focus = s.strip_title(state.focus);
+            s.idle = state.idle;
+            s.locked = state.locked;
+            s.keep_awake = state.keep_awake;
+        })
+    }
+
+    fn step(&mut self, now: Timestamp, update: impl FnOnce(&mut Self)) -> Vec<SpanOp> {
         let mut ops = Vec::new();
         // Clocks can step backwards (NTP); never let a span run backwards.
         let now = self.last_seen.map_or(now, |last| now.max(last));
@@ -127,25 +160,18 @@ impl Sessionizer {
         }
         self.last_seen = Some(now);
 
-        match input {
-            Input::Focus(focus) => {
-                self.focus = focus.map(|mut f| {
-                    if !self.config.record_titles {
-                        f.title = None;
-                    }
-                    f
-                });
-                // A focus change is the strongest sign of user input.
-                self.idle = false;
-            }
-            Input::Idle(idle) => self.idle = idle,
-            Input::Locked(locked) => self.locked = locked,
-            Input::KeepAwake(on) => self.keep_awake = on,
-            Input::Tick => {}
-        }
-
+        update(self);
         self.reconcile(now, &mut ops);
         ops
+    }
+
+    fn strip_title(&self, focus: Option<Focus>) -> Option<Focus> {
+        focus.map(|mut f| {
+            if !self.config.record_titles {
+                f.title = None;
+            }
+            f
+        })
     }
 
     /// Ends the open span at `now`, for example before the tracker quits or
@@ -413,7 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn focus_change_clears_idle() {
+    fn focus_change_while_idle_does_not_count() {
         let mut s = Sessionizer::new(SessionizerConfig::default());
         let mut ops = run(
             &mut s,
@@ -421,12 +447,45 @@ mod tests {
                 (0, focus("code")),
                 (10, Input::Idle(true)),
                 (30, focus("firefox")),
+                (45, Input::Idle(false)),
             ],
         );
-        ops.extend(s.finish(t(40)));
+        ops.extend(s.finish(t(50)));
         assert_eq!(
             replay(&ops),
-            [("code".into(), 0, 10), ("firefox".into(), 30, 40)]
+            [("code".into(), 0, 10), ("firefox".into(), 45, 50)]
+        );
+    }
+
+    #[test]
+    fn snapshots_match_individual_inputs() {
+        let state = |app: Option<&str>, idle, locked| Observed {
+            focus: app.map(|a| Focus::app(AppId::new(a))),
+            idle,
+            locked,
+            keep_awake: false,
+        };
+        let mut s = Sessionizer::new(SessionizerConfig::default());
+        let mut ops = Vec::new();
+        for (secs, obs) in [
+            (0, state(Some("code"), false, false)),
+            (1, state(Some("code"), false, false)),
+            (5, state(Some("firefox"), false, false)),
+            (9, state(Some("firefox"), true, false)),
+            (12, state(Some("firefox"), false, true)),
+            (15, state(None, false, false)),
+            (18, state(Some("code"), false, false)),
+        ] {
+            ops.extend(s.observe(t(secs), obs));
+        }
+        ops.extend(s.finish(t(20)));
+        assert_eq!(
+            replay(&ops),
+            [
+                ("code".into(), 0, 5),
+                ("firefox".into(), 5, 9),
+                ("code".into(), 18, 20)
+            ]
         );
     }
 }

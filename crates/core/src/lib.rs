@@ -6,5 +6,6 @@
 
 pub mod calendar;
 pub mod model;
+pub mod platform;
 pub mod sessionizer;
 pub mod storage;

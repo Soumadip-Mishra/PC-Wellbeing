@@ -241,6 +241,31 @@ impl Storage {
         Ok(())
     }
 
+    /// Records the display name the platform reports for an app. User edits
+    /// to other `app_meta` columns are left alone.
+    pub fn remember_app_name(&self, app_id: &AppId, display_name: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO app_meta (app_id, display_name) VALUES (?1, ?2)
+             ON CONFLICT (app_id) DO UPDATE SET display_name = excluded.display_name
+             WHERE display_name IS NOT excluded.display_name",
+            params![app_id.as_str(), display_name],
+        )?;
+        Ok(())
+    }
+
+    /// The remembered display name for an app, if any.
+    pub fn app_name(&self, app_id: &AppId) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT display_name FROM app_meta WHERE app_id = ?1",
+                [app_id.as_str()],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn
@@ -532,6 +557,19 @@ mod tests {
             Some("600")
         );
         assert_eq!(db.setting("missing").unwrap(), None);
+    }
+
+    #[test]
+    fn app_names_are_remembered_and_updated() {
+        let db = Storage::open_in_memory().unwrap();
+        let app = AppId::new("firefox");
+        assert_eq!(db.app_name(&app).unwrap(), None);
+        db.remember_app_name(&app, "Firefox").unwrap();
+        db.remember_app_name(&app, "Firefox Web Browser").unwrap();
+        assert_eq!(
+            db.app_name(&app).unwrap().as_deref(),
+            Some("Firefox Web Browser")
+        );
     }
 
     #[test]

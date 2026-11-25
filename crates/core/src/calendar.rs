@@ -83,6 +83,11 @@ impl CalendarConfig {
         self.week_start
     }
 
+    /// The configured zone, for showing timestamps in local time.
+    pub fn tz(&self) -> &TimeZone {
+        &self.tz
+    }
+
     /// The zone with its offset at `now`, for example
     /// `Asia/Kolkata (GMT+05:30)` or `Europe/London (GMT+01:00)` in summer.
     pub fn zone_label(&self, now: Timestamp) -> String {
