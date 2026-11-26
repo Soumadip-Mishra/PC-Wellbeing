@@ -146,11 +146,42 @@ fn unescape(s: &str) -> String {
 }
 
 /// Looks up installed desktop files, so units that are not apps, such as
-/// `app-gnome\x2dsession\x2dmanager.slice`, are not mistaken for one.
+/// `app-gnome\x2dsession\x2dmanager.slice`, are not mistaken for one, and
+/// hidden aliases resolve to the app they stand for.
 #[derive(Debug)]
 struct DesktopIds {
     dirs: Vec<PathBuf>,
-    cache: HashMap<String, (bool, Instant)>,
+    /// The resolved app ID per desktop ID, `None` for no desktop file.
+    cache: HashMap<String, (Option<String>, Instant)>,
+}
+
+/// The `[Desktop Entry]` keys that tie an entry to its windows.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DesktopEntry {
+    no_display: bool,
+    startup_wm_class: Option<String>,
+}
+
+impl DesktopEntry {
+    fn parse(text: &str) -> Self {
+        let mut entry = Self::default();
+        let mut in_main_group = false;
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                in_main_group = line == "[Desktop Entry]";
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=').filter(|_| in_main_group) else {
+                continue;
+            };
+            match key.trim() {
+                "NoDisplay" => entry.no_display = value.trim() == "true",
+                "StartupWMClass" => entry.startup_wm_class = Some(value.trim().to_owned()),
+                _ => {}
+            }
+        }
+        entry
+    }
 }
 
 impl DesktopIds {
@@ -177,16 +208,75 @@ impl DesktopIds {
         }
     }
 
-    fn contains(&mut self, id: &str) -> bool {
-        if let Some(&(found, checked)) = self.cache.get(id)
-            && (found || checked.elapsed() < DESKTOP_RECHECK)
+    /// The app ID desktop ID `id` stands for, or `None` if no desktop file
+    /// has that ID. Usually `id` itself; but a hidden entry whose window
+    /// class matches one visible entry resolves to that entry, the one GNOME
+    /// reports for the windows. Chrome ships such an alias,
+    /// `com.google.Chrome`, and names its own scope after it.
+    fn resolve(&mut self, id: &str) -> Option<String> {
+        if let Some((resolved, checked)) = self.cache.get(id)
+            && (resolved.is_some() || checked.elapsed() < DESKTOP_RECHECK)
         {
-            return found;
+            return resolved.clone();
         }
+        let resolved = self.entry(id).map(|entry| {
+            self.visible_match(id, &entry)
+                .unwrap_or_else(|| id.to_owned())
+        });
+        self.cache
+            .insert(id.to_owned(), (resolved.clone(), Instant::now()));
+        resolved
+    }
+
+    /// The entry with desktop ID `id`, from the first directory that has it.
+    fn entry(&self, id: &str) -> Option<DesktopEntry> {
         let file = format!("{id}.desktop");
-        let found = self.dirs.iter().any(|dir| dir.join(&file).is_file());
-        self.cache.insert(id.to_owned(), (found, Instant::now()));
-        found
+        let path = self
+            .dirs
+            .iter()
+            .map(|dir| dir.join(&file))
+            .find(|path| path.is_file())?;
+        Some(DesktopEntry::parse(
+            &fs::read_to_string(path).unwrap_or_default(),
+        ))
+    }
+
+    /// For a hidden entry, the visible entry with the same window class: the
+    /// one named after the class, or else the only one.
+    fn visible_match(&self, id: &str, entry: &DesktopEntry) -> Option<String> {
+        let class = entry
+            .startup_wm_class
+            .as_deref()
+            .filter(|_| entry.no_display)?;
+        let mut seen = std::collections::HashSet::new();
+        let mut matches = Vec::new();
+        for dir in &self.dirs {
+            let Ok(files) = fs::read_dir(dir) else {
+                continue;
+            };
+            for file in files.flatten() {
+                let name = file.file_name();
+                let Some(other) = name.to_str().and_then(|n| n.strip_suffix(".desktop")) else {
+                    continue;
+                };
+                // An earlier directory's file overrides a later one's.
+                if !seen.insert(other.to_owned()) || other == id {
+                    continue;
+                }
+                let text = fs::read_to_string(file.path()).unwrap_or_default();
+                let candidate = DesktopEntry::parse(&text);
+                if !candidate.no_display && candidate.startup_wm_class.as_deref() == Some(class) {
+                    matches.push(other.to_owned());
+                }
+            }
+        }
+        if let Some(named) = matches.iter().find(|m| *m == class) {
+            return Some(named.clone());
+        }
+        match matches.as_slice() {
+            [only] => Some(only.clone()),
+            _ => None,
+        }
     }
 }
 
@@ -336,7 +426,10 @@ impl Attributor {
             (None, Some(launch)) => launcher_sibling(parent, launch).unwrap_or(unit),
             _ => unit,
         };
-        (unit.sandboxed || self.desktop.contains(&unit.id)).then(|| AppId::new(unit.id))
+        if unit.sandboxed {
+            return Some(AppId::new(unit.id));
+        }
+        self.desktop.resolve(&unit.id).map(AppId::new)
     }
 
     /// The app of a unit that does not name one, such as a terminal tab's
@@ -585,8 +678,22 @@ mod tests {
             fs::create_dir_all(root.join("cgroup")).unwrap();
             fs::write(root.join("cgroup/cgroup.controllers"), "cpu memory\n").unwrap();
             fs::create_dir_all(root.join("applications")).unwrap();
-            for id in ["google-chrome", "com.google.Chrome", "org.gnome.Ptyxis"] {
-                fs::write(root.join(format!("applications/{id}.desktop")), "").unwrap();
+            // Chrome ships a visible entry and a hidden alias for the same
+            // windows, as installed by its Debian package.
+            let desktop_files = [
+                (
+                    "google-chrome",
+                    "[Desktop Entry]\nName=Google Chrome\nStartupWMClass=google-chrome\n",
+                ),
+                (
+                    "com.google.Chrome",
+                    "[Desktop Entry]\nName=Google Chrome\nStartupWMClass=google-chrome\n\
+                     NoDisplay=true\n\n[Desktop Action new-window]\nName=New Window\n",
+                ),
+                ("org.gnome.Ptyxis", ""),
+            ];
+            for (id, text) in desktop_files {
+                fs::write(root.join(format!("applications/{id}.desktop")), text).unwrap();
             }
             let fixture = Self { root };
             fixture.process(1000, 1, &format!("{MANAGER}/init.scope"));
@@ -739,6 +846,78 @@ mod tests {
         for (app, percent) in &expected {
             assert!((cpu[app] - percent).abs() < 1e-9, "{app}: {}", cpu[app]);
         }
+    }
+
+    #[test]
+    fn hidden_alias_scope_lands_on_the_visible_app() {
+        // Chrome moved its main process into its own scope and systemd
+        // removed the emptied launcher scope, so no sibling names the app.
+        // The scope's hidden desktop entry shares its window class with the
+        // visible one, which is the ID GNOME reports for Chrome's windows.
+        let f = Fixture::new();
+        let chrome = format!("{APPS}/app-com.google.Chrome-7199.scope");
+        f.unit(&chrome, &[7199, 7206]);
+        f.process(7199, 1000, &chrome);
+        f.process(7206, 7199, &chrome);
+        let mut a = f.attributor();
+        assert_eq!(a.app_for_pid(7206), Some(AppId::new("google-chrome")));
+
+        let mut meter = CpuMeter::new();
+        let t0 = Instant::now();
+        meter.sample_at(&mut a, t0).unwrap();
+        f.usage(&chrome, 500_000);
+        let cpu = meter
+            .sample_at(&mut a, t0 + Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(cpu, [(AppId::new("google-chrome"), 10.0)].into());
+    }
+
+    #[test]
+    fn desktop_aliases_need_a_hidden_entry_and_one_visible_match() {
+        let f = Fixture::new();
+        let apps = f.root.join("applications");
+        let write = |id: &str, text: &str| fs::write(apps.join(format!("{id}.desktop")), text);
+        // A visible entry is its own app even when it shares a class.
+        write(
+            "chrome-beta",
+            "[Desktop Entry]\nStartupWMClass=google-chrome\n",
+        )
+        .unwrap();
+        // Two visible matches with none named after the class: ambiguous.
+        write(
+            "hidden",
+            "[Desktop Entry]\nNoDisplay=true\nStartupWMClass=Tool\n",
+        )
+        .unwrap();
+        write("tool-a", "[Desktop Entry]\nStartupWMClass=Tool\n").unwrap();
+        write("tool-b", "[Desktop Entry]\nStartupWMClass=Tool\n").unwrap();
+        // A class set only in another group does not count.
+        write(
+            "action-only",
+            "[Desktop Entry]\nNoDisplay=true\n[Desktop Action x]\nStartupWMClass=tool-a\n",
+        )
+        .unwrap();
+        // A user's entry overrides the system one of the same name.
+        let user = f.root.join("user-applications");
+        fs::create_dir_all(&user).unwrap();
+        fs::write(
+            user.join("tool-b.desktop"),
+            "[Desktop Entry]\nNoDisplay=true\n",
+        )
+        .unwrap();
+
+        let mut ids = DesktopIds::new(vec![apps.clone()]);
+        assert_eq!(
+            ids.resolve("com.google.Chrome").as_deref(),
+            Some("google-chrome")
+        );
+        assert_eq!(ids.resolve("chrome-beta").as_deref(), Some("chrome-beta"));
+        assert_eq!(ids.resolve("hidden").as_deref(), Some("hidden"));
+        assert_eq!(ids.resolve("action-only").as_deref(), Some("action-only"));
+        assert_eq!(ids.resolve("missing"), None);
+
+        let mut ids = DesktopIds::new(vec![user, apps]);
+        assert_eq!(ids.resolve("hidden").as_deref(), Some("tool-a"));
     }
 
     #[test]
