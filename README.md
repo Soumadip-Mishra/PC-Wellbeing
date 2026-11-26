@@ -1,40 +1,136 @@
+<div align="center">
+
 # PC Wellbeing
 
-A calm, local-first digital wellbeing app for laptops.
-It shows where your screen time goes, separates foreground use from background activity, and nudges you to take breaks.
+**A calm, local-first digital wellbeing app for laptops.**
+See where your screen time goes, apart from what runs in the background.
 
-> Status: early development.
-> Nothing is ready to install yet.
+![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-2024-000000?logo=rust&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![Platforms](https://img.shields.io/badge/platform-Linux%20%28GNOME%29-4c8eda)
+![Version](https://img.shields.io/badge/version-0.1.0-3fb950)
 
-## Planned features
+</div>
 
-- **Screen time**: a daily ring and a ranked list of the apps you actually used.
-- **Background activity**: apps that kept working while you weren't looking at them, such as music or a long compile.
-- **Week report and categories**: trends over the week, grouped into Productive, Social, Entertainment and more.
-- **Break reminders**: a gentle notification after a long stretch of continuous use.
-- **Private by design**: everything stays on your computer, with no account, no telemetry and no network access.
+---
 
+## Features
+
+- **Screen time.**
+  A daily ring and a ranked list of the apps you actually used, compared with the day before.
+- **Background activity.**
+  Apps that kept working while you weren't looking at them, such as music or a long compile, each counted on its own.
+- **App details.**
+  Each app's day by the hour, its sessions and longest session, its last 7 days, and a switch to stop tracking it.
+- **Week report.**
+  The weekly total and daily average, a bar for each day by category, your top apps, and your most active day and hour.
+- **Categories.**
+  Apps are sorted into Productive, Communication, Social, Entertainment, Browsing, Utilities, and Other automatically, and your own choice always wins.
+- **Private by design.**
+  Everything stays on your computer, with no account, no telemetry, and no network access.
+
+Coming next: break reminders, settings, and a first-run setup.
 Later releases plan per-app data usage, app timers, and focus and bedtime modes.
 
-## Platforms
+---
 
-| OS | Status |
-| --- | --- |
-| Linux (GNOME on Wayland) | First target |
+## Download and install
+
+There are no installers yet.
+
+> PC Wellbeing is in early development.
+> Build it yourself with the steps in [Build from source](#build-from-source).
+
+| System | Status |
+|---|---|
+| Linux (GNOME 46 to 50 on Wayland) | Builds and tracks from source |
 | Windows 10+ | Planned |
 | macOS 13+ | Planned |
 
-## Tech stack
+---
 
-- [Tauri v2](https://v2.tauri.app/) app with a Rust core
-- React, TypeScript and Vite for the UI
-- SQLite for local storage
-- A small bundled GNOME Shell extension to read the focused window on Wayland
+## Where your data lives
 
-## Building from source
+| System | File |
+|---|---|
+| Linux | `~/.local/share/pc-wellbeing/pcw.db` (or `$XDG_DATA_HOME/pc-wellbeing/pcw.db`) |
 
-Build instructions will be added once the first milestone lands.
+The database is readable only by you.
+Closing the window keeps tracking in the background; quit from the tray icon's menu.
+
+---
+
+## Build from source
+
+You need Rust, Node.js, and the system libraries Tauri uses.
+
+1. Install Rust with [rustup](https://rustup.rs/):
+   ```sh
+   curl --proto '=https' --tlsv1.2 https://sh.rustup.rs -sSf | sh
+   ```
+2. Install [Node.js](https://nodejs.org/) LTS, which includes npm.
+3. Install Tauri's system libraries.
+   On Debian and Ubuntu:
+   ```sh
+   sudo apt update
+   sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+   ```
+   For Fedora, Arch, and other distributions, see [Tauri's prerequisites](https://v2.tauri.app/start/prerequisites/#linux).
+
+Then clone the repository, install the GNOME Shell extension, and start the app:
+
+```sh
+git clone https://github.com/Soumadip-Mishra/PC-Wellbeing.git
+cd PC-Wellbeing
+./scripts/install-gnome-extension.sh
+cd app
+npm install
+npm run tauri dev
+```
+
+The extension tells the app which window has focus, since GNOME on Wayland gives apps no other way to see it.
+If the script says enabling it failed, log out and back in, then run `gnome-extensions enable pc-wellbeing@local`.
+Without it, total screen time still records but every app shows as "Unknown app".
+
+The app opens its window and adds a tray icon to the top bar.
+Ubuntu shows tray icons out of the box; stock GNOME needs an AppIndicator extension for them.
+
+| Command | What it does |
+|---|---|
+| `npm run tauri dev` | Build and run the app, reloading on changes (from `app/`) |
+| `npm test` | Run the Vitest test suite (from `app/`) |
+| `npm run typecheck` | Run the TypeScript compiler without emitting files (from `app/`) |
+| `cargo test --workspace` | Run the Rust tests |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Run the Rust linter |
+
+---
+
+## Command-line tracker
+
+`pcw-cli` records and prints the same data without the app, which helps when debugging tracking.
+Run it from the repository root with `cargo run -p pcw-cli -- <command>`.
+
+| Command | What it does |
+|---|---|
+| `track` | Record foreground and background time until you type `q` |
+| `today` | Show foreground and background time per app for a day |
+| `spans` | Show the stored spans for a day |
+| `exclude <app-id>` | Stop tracking an app |
+| `include <app-id>` | Track an excluded app again |
+
+Only one tracker records at a time.
+The app waits while `pcw-cli track` is running and takes over when it stops.
+
+---
+
+## Credits
+
+Built with [Tauri](https://v2.tauri.app/), [React](https://react.dev/), [Recharts](https://recharts.org/), and [SQLite](https://sqlite.org/).
+
+---
 
 ## License
 
-PC Wellbeing is free software, licensed under the [GNU General Public License v3.0 or later](LICENSE).
+GPL-3.0-or-later.
+See [LICENSE](LICENSE).
