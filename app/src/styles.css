@@ -1,7 +1,8 @@
 @import "tailwindcss";
 
 /*
- * Theme tokens. Light and dark follow the system.
+ * Theme tokens. Dark applies when lib/theme.ts sets data-theme="dark", from
+ * the theme setting or, by default, the system preference.
  *
  * Every chart color was checked with a palette validator (OKLab, Machado
  * 2009 color-vision simulation) against the card surface in each mode:
@@ -38,32 +39,33 @@
   --cat-utilities: #9e9319;
   --cat-other: var(--series-other);
   --grid: #ece7df;
+  --danger: #b3412e;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --bg: #171b20;
-    --surface: #20262d;
-    --track: #2c333b;
-    --border: #313840;
-    --text: #e9e6e1;
-    --muted: #a5acb3;
-    --accent: #8fc0a0;
-    --accent-soft: #2a3a31;
-    --series-1: #55a674;
-    --series-2: #ae653a;
-    --series-3: #4b6fa9;
-    --series-4: #c287bc;
-    --series-other: #69707a;
-    --cat-productive: #3b9067;
-    --cat-communication: #4172bc;
-    --cat-social: #d175a5;
-    --cat-entertainment: #c25234;
-    --cat-browsing: #8e8ad4;
-    --cat-utilities: #a69a00;
-    --grid: #2c333b;
-  }
+/* Set by lib/theme.ts from the theme setting or the system preference. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #171b20;
+  --surface: #20262d;
+  --track: #2c333b;
+  --border: #313840;
+  --text: #e9e6e1;
+  --muted: #a5acb3;
+  --accent: #8fc0a0;
+  --accent-soft: #2a3a31;
+  --series-1: #55a674;
+  --series-2: #ae653a;
+  --series-3: #4b6fa9;
+  --series-4: #c287bc;
+  --series-other: #69707a;
+  --cat-productive: #3b9067;
+  --cat-communication: #4172bc;
+  --cat-social: #d175a5;
+  --cat-entertainment: #c25234;
+  --cat-browsing: #8e8ad4;
+  --cat-utilities: #a69a00;
+  --grid: #2c333b;
+  --danger: #e8826f;
 }
 
 @theme inline {
@@ -75,8 +77,13 @@
   --color-muted: var(--muted);
   --color-accent: var(--accent);
   --color-accent-soft: var(--accent-soft);
+  --color-danger: var(--danger);
   --radius-card: 16px;
   --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 0.35);
 }
 
 html,

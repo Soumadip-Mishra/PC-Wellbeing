@@ -17,6 +17,25 @@ export function formatDuration(ms: number): string {
   return m === 0 ? `${h}h` : `${h}h ${m}m`;
 }
 
+/** "3:45 PM" for UTC milliseconds `ms` in the IANA zone `timeZone`. */
+export function clockTime(ms: number, timeZone: string): string {
+  let format: Intl.DateTimeFormat;
+  try {
+    format = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone });
+  } catch {
+    format = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
+  }
+  return format.format(new Date(ms));
+}
+
+/** "4:00 AM" for minutes after midnight. */
+export function minutesLabel(minutes: number): string {
+  const h = Math.floor(minutes / 60) % 24;
+  const m = minutes % 60;
+  const hour12 = h % 12 === 0 ? 12 : h % 12;
+  return `${hour12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+}
+
 /**
  * The change line under a total, such as "18% less than the day before", or
  * null when there is nothing to compare against.
@@ -66,6 +85,12 @@ export function weekdayShort(iso: string): string {
 /** "Monday". */
 export function weekdayLong(iso: string): string {
   return longWeekdayFormat.format(parseDate(iso));
+}
+
+/** "Monday 30 Nov". */
+export function weekdayDate(iso: string): string {
+  const date = parseDate(iso);
+  return `${longWeekdayFormat.format(date)} ${dayMonthFormat.format(date)}`;
 }
 
 /**

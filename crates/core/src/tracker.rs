@@ -15,22 +15,14 @@ use crate::background::{
 };
 use crate::model::{AppId, Reason};
 use crate::platform::{self, BackgroundHealth, BackgroundSource, Health, Platform};
-use crate::sessionizer::{Sessionizer, SessionizerConfig};
+use crate::sessionizer::{Observed, Sessionizer, SessionizerConfig};
+use crate::settings::{self, keys};
 use crate::storage::{Storage, StorageError};
 
 /// How often the caller should call [`Tracker::tick`].
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 pub const DEFAULT_IDLE_THRESHOLD: Duration = Duration::from_secs(5 * 60);
-
-/// Keys in the `settings` table that the tracker reads.
-pub mod keys {
-    pub const IDLE_THRESHOLD_SECS: &str = "idle_threshold_secs";
-    /// Background CPU threshold in percent of one core.
-    pub const BACKGROUND_CPU_PERCENT: &str = "background_cpu_percent";
-    /// `"true"` to record window titles; off when missing.
-    pub const RECORD_TITLES: &str = "record_titles";
-}
 
 /// The user settings that shape tracking.
 #[derive(Clone, Debug, PartialEq)]
@@ -88,6 +80,10 @@ impl TrackerSettings {
 /// What the user is doing right now, as far as screen time is concerned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
+    /// The user paused tracking until the given time.
+    Paused {
+        until: Timestamp,
+    },
     Locked,
     /// Idle with nothing keeping the session active.
     Idle,
@@ -140,8 +136,9 @@ pub struct Tracker<P, B> {
     sessionizer: Sessionizer,
     bg_sessionizer: BackgroundSessionizer,
     excluded: HashSet<AppId>,
-    /// When to next sample background activity and reload the exclusions;
-    /// `None` until the first tick.
+    paused_until: Option<Timestamp>,
+    /// When to next sample background activity and reload the exclusions
+    /// and pause; `None` until the first tick.
     next_sample: Option<Timestamp>,
     last_status: Option<Status>,
     last_health: Health,
@@ -171,6 +168,7 @@ impl<P: Platform, B: BackgroundSource> Tracker<P, B> {
             settings,
             report_samples,
             excluded: HashSet::new(),
+            paused_until: None,
             next_sample: None,
             last_status: None,
             last_health: Health::default(),
@@ -184,6 +182,33 @@ impl<P: Platform, B: BackgroundSource> Tracker<P, B> {
         &self.settings
     }
 
+    /// Applies changed settings from the next tick on.
+    pub fn set_settings(&mut self, settings: TrackerSettings) {
+        self.sessionizer.set_record_titles(settings.record_titles);
+        self.settings = settings;
+    }
+
+    /// Reloads the exclusions and the pause at the next tick instead of
+    /// within 5 s, after the user changed them.
+    pub fn reload_soon(&mut self) {
+        self.next_sample = None;
+    }
+
+    /// Forgets every open span without writing it, for "Delete all data":
+    /// nothing recorded before this call can be written again. The next
+    /// tick starts new spans.
+    pub fn discard(&mut self) {
+        let record_titles = self.settings.record_titles;
+        self.sessionizer = Sessionizer::new(SessionizerConfig {
+            record_titles,
+            ..SessionizerConfig::default()
+        });
+        self.bg_sessionizer = BackgroundSessionizer::new(*self.bg_sessionizer.config());
+        self.last_status = None;
+        self.last_background = None;
+        self.last_app = None;
+    }
+
     pub fn has_background(&self) -> bool {
         self.background.is_some()
     }
@@ -194,8 +219,28 @@ impl<P: Platform, B: BackgroundSource> Tracker<P, B> {
         let sample_due = self.next_sample.is_none_or(|at| now >= at);
         if sample_due {
             self.next_sample = Some(now + self.bg_sessionizer.config().sample_interval);
-            // Picks up "Don't track this app" changes made by another process.
+            // Picks up "Don't track this app" and pause changes made by
+            // another process.
             self.excluded = db.excluded_apps()?;
+            self.paused_until = settings::paused_until(db, now)?;
+        }
+
+        if let Some(until) = self.paused_until.filter(|until| now < *until) {
+            let status = Status::Paused { until };
+            if self.last_status.as_ref() != Some(&status) {
+                events.push(Event::Status(status.clone()));
+                self.last_status = Some(status);
+            }
+            db.apply(&self.sessionizer.observe(now, Observed::default()))?;
+            // Ends background spans and forgets the last sample, so the first
+            // sample after the pause credits nothing from inside it.
+            db.apply(&self.bg_sessionizer.finish())?;
+            let none = BTreeMap::new();
+            if self.last_background.as_ref() != Some(&none) {
+                events.push(Event::Background(none.clone()));
+                self.last_background = Some(none);
+            }
+            return Ok(events);
         }
 
         let mut reading = platform::poll(&mut self.platform, self.settings.idle_threshold);
@@ -543,6 +588,97 @@ mod tests {
         assert!(
             !events.iter().any(|e| matches!(e, Event::Sample { .. })),
             "no samples while locked"
+        );
+    }
+
+    #[test]
+    fn pause_stops_recording_until_it_ends() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let platform = FakePlatform {
+            window: Some(window("code", "VS Code")),
+            ..FakePlatform::default()
+        };
+        let background = FakeBackground {
+            activity: Activity {
+                audio: [AppId::new("music")].into(),
+                ..Activity::default()
+            },
+            samples: 0,
+        };
+        let mut tracker = Tracker::new(
+            platform,
+            Some(background),
+            TrackerSettings::default(),
+            false,
+        );
+        let (_, mid) = run(&mut tracker, &mut db, t0(), 60);
+
+        let until = mid + SignedDuration::from_mins(10);
+        settings::set_paused_until(&db, Some(until)).unwrap();
+        tracker.reload_soon();
+        let (events, end_pause) = run(&mut tracker, &mut db, mid, 600);
+        assert!(events.contains(&Event::Status(Status::Paused { until })));
+        assert!(events.contains(&Event::Background(BTreeMap::new())));
+        assert_eq!(end_pause, until);
+
+        let (events, end) = run(&mut tracker, &mut db, until, 60);
+        tracker.finish(&mut db, end).unwrap();
+        assert!(matches!(events[0], Event::Status(Status::Focused { .. })));
+
+        assert_eq!(
+            db.foreground_total(t0(), end).unwrap(),
+            SignedDuration::from_secs(120)
+        );
+        let fg = db.spans(mid + SignedDuration::from_secs(1), until).unwrap();
+        assert!(fg.is_empty(), "nothing is recorded while paused: {fg:?}");
+    }
+
+    #[test]
+    fn titles_can_be_turned_on_and_off_while_tracking() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let platform = FakePlatform {
+            window: Some(window("code", "VS Code")),
+            ..FakePlatform::default()
+        };
+        let mut tracker: Tracker<_, FakeBackground> =
+            Tracker::new(platform, None, TrackerSettings::default(), false);
+        let (_, a) = run(&mut tracker, &mut db, t0(), 10);
+        tracker.set_settings(TrackerSettings {
+            record_titles: true,
+            ..TrackerSettings::default()
+        });
+        let (_, b) = run(&mut tracker, &mut db, a, 10);
+        tracker.set_settings(TrackerSettings::default());
+        let (_, end) = run(&mut tracker, &mut db, b, 10);
+        tracker.finish(&mut db, end).unwrap();
+
+        let titles: Vec<Option<String>> = db
+            .spans(t0(), end)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.title)
+            .collect();
+        assert_eq!(titles, [None, Some("Secret title".into()), None]);
+    }
+
+    #[test]
+    fn discard_forgets_open_spans() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let platform = FakePlatform {
+            window: Some(window("code", "VS Code")),
+            ..FakePlatform::default()
+        };
+        let mut tracker: Tracker<_, FakeBackground> =
+            Tracker::new(platform, None, TrackerSettings::default(), false);
+        let (_, mid) = run(&mut tracker, &mut db, t0(), 120);
+        tracker.discard();
+        db.delete_all(false, &[]).unwrap();
+        let (events, end) = run(&mut tracker, &mut db, mid, 60);
+        tracker.finish(&mut db, end).unwrap();
+        assert!(matches!(events[0], Event::Status(Status::Focused { .. })));
+        assert_eq!(
+            db.foreground_total(Timestamp::MIN, Timestamp::MAX).unwrap(),
+            SignedDuration::from_secs(60)
         );
     }
 

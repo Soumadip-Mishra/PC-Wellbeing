@@ -14,7 +14,6 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::AppState;
-use crate::tracking::{TrackerHandle, TrackerStatus};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -399,11 +398,6 @@ pub async fn set_app_excluded(
     crate::lock(&state.db)
         .set_excluded(&app_id, excluded)
         .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn tracker_status(tracker: State<'_, TrackerHandle>) -> TrackerStatus {
-    tracker.status()
 }
 
 #[cfg(test)]

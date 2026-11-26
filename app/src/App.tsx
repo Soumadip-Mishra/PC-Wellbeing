@@ -1,9 +1,15 @@
-import { useState, type ComponentType, type SVGProps } from "react";
+import { useEffect, useState, type ComponentType, type SVGProps } from "react";
+import { AppMenu } from "./components/AppMenu";
+import { Banners } from "./components/Banners";
 import { CategoriesIcon, SettingsIcon, TodayIcon, WeekIcon } from "./components/Icons";
+import { getSettings, onboardingStatus, type Onboarding as OnboardingState } from "./lib/api";
+import { useLive } from "./lib/live";
+import { applyTheme } from "./lib/theme";
 import { AppDetail } from "./screens/AppDetail";
 import { Categories } from "./screens/Categories";
+import { Onboarding } from "./screens/Onboarding";
+import { Settings } from "./screens/Settings";
 import { Today } from "./screens/Today";
-import { Upcoming } from "./screens/Upcoming";
 import { Week } from "./screens/Week";
 import { strings } from "./strings";
 
@@ -24,7 +30,29 @@ interface Detail {
 }
 
 export function App() {
+  const [onboarding, setOnboarding] = useState<OnboardingState | null>(null);
+  const live = useLive();
+
+  useEffect(() => {
+    onboardingStatus()
+      .then(setOnboarding)
+      // Never lock the user out of the dashboard over a failed check.
+      .catch(() => setOnboarding({ done: true, hasTray: true }));
+    getSettings()
+      .then((s) => applyTheme(s.theme))
+      .catch(() => {});
+  }, []);
+
+  if (!onboarding) return null;
+  if (!onboarding.done) {
+    return <Onboarding hasTray={onboarding.hasTray} onDone={() => setOnboarding({ ...onboarding, done: true })} />;
+  }
+  return <Dashboard live={live} />;
+}
+
+function Dashboard({ live }: { live: ReturnType<typeof useLive> }) {
   const [screen, setScreen] = useState<Screen>("today");
+  const [settingsFocus, setSettingsFocus] = useState<"permissions" | null>(null);
   // null means "follow today" or "follow this week".
   const [todayDate, setTodayDate] = useState<string | null>(null);
   const [weekDate, setWeekDate] = useState<string | null>(null);
@@ -34,7 +62,14 @@ export function App() {
 
   const go = (target: Screen) => {
     setDetail(null);
+    setSettingsFocus(null);
     setScreen(target);
+  };
+
+  const openPermissions = () => {
+    setDetail(null);
+    setScreen("settings");
+    setSettingsFocus("permissions");
   };
 
   let view;
@@ -72,18 +107,22 @@ export function App() {
   } else if (screen === "categories") {
     view = <Categories />;
   } else {
-    view = <Upcoming {...strings.upcoming.settings} icon={<SettingsIcon width={24} height={24} />} />;
+    view = <Settings live={live} focus={settingsFocus} />;
   }
 
   return (
     <div className="flex h-full flex-col">
-      <header className="mx-auto w-full max-w-[560px] px-5 pt-5 pb-3">
+      <header className="mx-auto flex w-full max-w-[560px] items-center justify-between px-5 pt-4 pb-2">
         <h1 className="text-lg font-semibold tracking-tight">{strings.appName}</h1>
+        <AppMenu paused={live?.pausedUntil != null} canPause={live?.tracker.state === "running"} />
       </header>
 
       <main className="flex-1 overflow-y-auto">
-        <div key={viewKey} className="fade-in mx-auto w-full max-w-[560px] px-5 pb-6">
-          {view}
+        <div className="mx-auto flex w-full max-w-[560px] flex-col gap-3 px-5 pb-6">
+          <Banners live={live} onOpenPermissions={openPermissions} />
+          <div key={viewKey} className="fade-in pt-1">
+            {view}
+          </div>
         </div>
       </main>
 

@@ -410,6 +410,75 @@ impl Storage {
         )?;
         Ok(())
     }
+
+    /// Stores several settings in one transaction.
+    pub fn set_settings(&mut self, pairs: &[(&str, String)]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for (key, value) in pairs {
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_setting(&self, key: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM settings WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
+    /// Deletes spans that ended before `cutoff` and returns how many. A span
+    /// that runs past `cutoff` is kept whole.
+    pub fn delete_ended_before(&self, cutoff: Timestamp) -> Result<usize> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM events WHERE end_ts < ?1", [ms(cutoff)])?)
+    }
+
+    /// Erases all usage history in one transaction, forgetting any open
+    /// spans, so nothing buffered can write erased time back.
+    ///
+    /// Settings, the calendar, the "Don't track this app" list and chosen
+    /// categories are kept, along with the names of those apps so they still
+    /// show by name. With `reset_settings` those go too, except the settings
+    /// in `keep`.
+    pub fn delete_all(&mut self, reset_settings: bool, keep: &[&str]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM events", [])?;
+        if reset_settings {
+            tx.execute("DELETE FROM app_meta", [])?;
+            tx.execute("DELETE FROM calendar_config", [])?;
+            let mut stmt = tx.prepare("SELECT key FROM settings")?;
+            let stored = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
+            for key in stored.iter().filter(|k| !keep.contains(&k.as_str())) {
+                tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+            }
+        } else {
+            tx.execute(
+                "DELETE FROM app_meta WHERE excluded = 0 AND category IS NULL",
+                [],
+            )?;
+        }
+        tx.commit()?;
+        self.open_rows.clear();
+        Ok(())
+    }
+
+    /// Rewrites the database file so deleted rows no longer linger in free
+    /// pages or the write-ahead log.
+    pub fn compact(&self) -> Result<()> {
+        self.conn.execute_batch("VACUUM")?;
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(())
+    }
 }
 
 fn migrate(conn: &mut Connection) -> Result<()> {
@@ -889,5 +958,109 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "user_version", 99).unwrap();
         assert!(matches!(Storage::init(conn), Err(StorageError::TooNew(99))));
+    }
+
+    fn span(app: &str, start: Timestamp, end: Timestamp) -> Span {
+        Span {
+            start,
+            end,
+            app_id: AppId::new(app),
+            kind: EventKind::Foreground,
+            reason: None,
+            title: None,
+        }
+    }
+
+    #[test]
+    fn retention_deletes_only_spans_that_ended_before_the_cutoff() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let now = kolkata(2026, 11, 26, 12, 0);
+        let day = SignedDuration::from_hours(24);
+        let ops: Vec<SpanOp> = [
+            span("old", now - day * 91, now - day * 91 + mins(30)),
+            span("edge", now - day * 90 - mins(10), now - day * 90 + mins(10)),
+            span("new", now - day, now - day + mins(5)),
+        ]
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, span)| {
+            let key = SpanKey(i as u64);
+            let end = span.end;
+            [SpanOp::Open { key, span }, SpanOp::Close { key, end }]
+        })
+        .collect();
+        db.apply(&ops).unwrap();
+
+        assert_eq!(db.delete_ended_before(now - day * 90).unwrap(), 1);
+        let left: Vec<String> = db
+            .spans(Timestamp::MIN, Timestamp::MAX)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.app_id.to_string())
+            .collect();
+        assert_eq!(left, ["edge", "new"]);
+    }
+
+    #[test]
+    fn delete_all_keeps_settings_and_the_dont_track_list() {
+        let t0 = kolkata(2026, 11, 26, 10, 0);
+        let mut db = Storage::open_in_memory().unwrap();
+        let mut s = Sessionizer::new(SessionizerConfig::default());
+        db.apply(&s.handle(t0, focus("code"))).unwrap();
+        db.remember_app_name(&AppId::new("code"), "VS Code")
+            .unwrap();
+        db.remember_app_name(&AppId::new("chat"), "Chat").unwrap();
+        db.set_excluded(&AppId::new("chat"), true).unwrap();
+        db.remember_app_name(&AppId::new("game"), "Game").unwrap();
+        db.set_app_category(&AppId::new("game"), Some(Category::Entertainment))
+            .unwrap();
+        db.set_setting("theme", "dark").unwrap();
+        db.calendar_or_default().unwrap();
+
+        db.delete_all(false, &[]).unwrap();
+        assert!(db.spans(Timestamp::MIN, Timestamp::MAX).unwrap().is_empty());
+        assert_eq!(db.app_name(&AppId::new("code")).unwrap(), None);
+        assert!(db.is_excluded(&AppId::new("chat")).unwrap());
+        assert_eq!(
+            db.app_name(&AppId::new("chat")).unwrap().as_deref(),
+            Some("Chat")
+        );
+        assert_eq!(
+            db.category_overrides().unwrap().get(&AppId::new("game")),
+            Some(&Category::Entertainment)
+        );
+        assert_eq!(db.setting("theme").unwrap().as_deref(), Some("dark"));
+        assert!(db.load_calendar().unwrap().is_some());
+
+        // The open span was forgotten: extending it is an error, so the
+        // tracker resets its sessionizer too, and a new span starts cleanly.
+        assert!(matches!(
+            db.apply(&s.handle(t0 + mins(1), Input::Tick)),
+            Err(StorageError::UnknownSpan(_))
+        ));
+        let mut fresh = Sessionizer::new(SessionizerConfig::default());
+        db.apply(&fresh.handle(t0 + mins(2), focus("code")))
+            .unwrap();
+        db.apply(&fresh.finish(t0 + mins(3))).unwrap();
+        assert_eq!(
+            db.foreground_total(Timestamp::MIN, Timestamp::MAX).unwrap(),
+            mins(1)
+        );
+        db.compact().unwrap();
+    }
+
+    #[test]
+    fn delete_all_can_reset_settings_but_keep_some() {
+        let mut db = Storage::open_in_memory().unwrap();
+        db.set_excluded(&AppId::new("chat"), true).unwrap();
+        db.set_setting("theme", "dark").unwrap();
+        db.set_setting("onboarded", "true").unwrap();
+        db.calendar_or_default().unwrap();
+
+        db.delete_all(true, &["onboarded"]).unwrap();
+        assert!(!db.is_excluded(&AppId::new("chat")).unwrap());
+        assert_eq!(db.setting("theme").unwrap(), None);
+        assert_eq!(db.setting("onboarded").unwrap().as_deref(), Some("true"));
+        assert!(db.load_calendar().unwrap().is_none());
     }
 }

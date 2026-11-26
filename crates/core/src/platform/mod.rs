@@ -16,6 +16,8 @@ pub mod linux_audio;
 pub mod linux_desktop;
 #[cfg(target_os = "linux")]
 pub mod linux_proc;
+#[cfg(target_os = "linux")]
+pub mod linux_session;
 
 use std::collections::{BTreeSet, HashSet};
 use std::time::Duration;

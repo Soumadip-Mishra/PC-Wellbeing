@@ -27,10 +27,15 @@ See where your screen time goes, apart from what runs in the background.
   The weekly total and daily average, a bar for each day by category, your top apps, and your most active day and hour.
 - **Categories.**
   Apps are sorted into Productive, Communication, Social, Entertainment, Browsing, Utilities, and Other automatically, and your own choice always wins.
+- **Break reminders.**
+  A gentle notification after an hour of continuous use, with Snooze and Skip; five minutes away counts as a break.
+- **Tray quick view.**
+  Today's total, the current app, the next break, and a one-click pause, without opening the window.
 - **Private by design.**
   Everything stays on your computer, with no account, no telemetry, and no network access.
+  Export everything as CSV or JSON, or delete it all, from Settings.
 
-Coming next: break reminders, settings, and a first-run setup.
+Coming next: the Windows and macOS versions.
 Later releases plan per-app data usage, app timers, and focus and bedtime modes.
 
 ---
@@ -57,7 +62,8 @@ There are no installers yet.
 | Linux | `~/.local/share/pc-wellbeing/pcw.db` (or `$XDG_DATA_HOME/pc-wellbeing/pcw.db`) |
 
 The database is readable only by you.
-Closing the window keeps tracking in the background; quit from the tray icon's menu.
+History older than 90 days is deleted automatically; change this in Settings > Your data.
+Closing the window keeps tracking in the background; quit from the tray icon's menu, or from the menu at the top right of the window.
 
 ---
 

@@ -107,3 +107,35 @@ export const InfoIcon = (p: IconProps) => (
     <path d="M12 11v5M12 8v.01" />
   </Icon>
 );
+
+export const MoreIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M12 5.5v.01M12 12v.01M12 18.5v.01" strokeWidth={2.6} />
+  </Icon>
+);
+
+export const BreakIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M5 10h11v4a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5z" />
+    <path d="M16 11h1.5a2.5 2.5 0 0 1 0 5H16M9 3.5c0 1 1 1.5 1 2.5s-1 1.5-1 2.5" />
+  </Icon>
+);
+
+export const PauseIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M9 6.5v11M15 6.5v11" />
+  </Icon>
+);
+
+export const CheckIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="m5.5 12.5 4 4 9-9" />
+  </Icon>
+);
+
+export const LockIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <rect x="5" y="10.5" width="14" height="9.5" rx="2" />
+    <path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" />
+  </Icon>
+);

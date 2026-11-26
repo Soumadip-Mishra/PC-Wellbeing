@@ -1,0 +1,132 @@
+//! Access PC Wellbeing needs from the OS, each with a live status and a way
+//! to grant it.
+//!
+//! Required access is asked for during onboarding and shown again in
+//! Settings > Permissions. Nothing here ever blocks the app: a missing
+//! permission only limits what is recorded, and the UI explains how.
+
+use std::path::PathBuf;
+
+/// Which access a [`Permission`] stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PermissionId {
+    /// The bundled GNOME Shell extension that reports the focused app.
+    ShellExtension,
+    /// Starting at login, so tracking covers the whole day.
+    Autostart,
+}
+
+impl PermissionId {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ShellExtension => "shellExtension",
+            Self::Autostart => "autostart",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "shellExtension" => Some(Self::ShellExtension),
+            "autostart" => Some(Self::Autostart),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionStatus {
+    Granted,
+    Missing,
+    /// Granted, but it only takes effect after logging out and back in.
+    NeedsRelogin,
+}
+
+impl PermissionStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Granted => "granted",
+            Self::Missing => "missing",
+            Self::NeedsRelogin => "needsRelogin",
+        }
+    }
+}
+
+/// Granting or revoking failed; the message is shown to the user.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct PermissionError(pub String);
+
+impl From<std::io::Error> for PermissionError {
+    fn from(e: std::io::Error) -> Self {
+        Self(e.to_string())
+    }
+}
+
+pub trait Permission: Send + Sync {
+    fn id(&self) -> PermissionId;
+    /// Checks the current state. Never prompts and never fails: anything
+    /// that cannot be checked reads as missing.
+    fn status(&self) -> PermissionStatus;
+    /// Grants the access, prompting the user if the OS requires it, and
+    /// returns the resulting status.
+    fn request(&self) -> Result<PermissionStatus, PermissionError>;
+    /// Takes the access away again, where the user may turn it off in the
+    /// app (Start at login).
+    fn revoke(&self) -> Result<(), PermissionError> {
+        Err(PermissionError(format!(
+            "{} cannot be turned off from PC Wellbeing",
+            self.id().as_str()
+        )))
+    }
+}
+
+/// What the permissions need to know about the installed app.
+#[derive(Clone, Debug, Default)]
+pub struct Context {
+    /// The Shell extension shipped with the app, if it is bundled.
+    pub extension_dir: Option<PathBuf>,
+    /// The program to start at login.
+    pub executable: PathBuf,
+}
+
+impl Context {
+    /// The running program, or the AppImage it was started from, since an
+    /// AppImage's program lives in a temporary mount.
+    pub fn current_executable() -> std::io::Result<PathBuf> {
+        if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
+            return Ok(PathBuf::from(appimage));
+        }
+        std::env::current_exe()
+    }
+}
+
+/// The command-line flag the login entry starts the app with, so it starts
+/// hidden in the tray.
+pub const AUTOSTART_FLAG: &str = "--autostart";
+
+/// The permissions this OS needs, in the order they are shown.
+#[cfg(target_os = "linux")]
+pub fn system_permissions(context: &Context) -> Vec<Box<dyn Permission>> {
+    use crate::platform::linux_session::{Autostart, ShellExtension};
+    vec![
+        Box::new(ShellExtension::new(context.extension_dir.clone())),
+        Box::new(Autostart::new(context.executable.clone())),
+    ]
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn system_permissions(_context: &Context) -> Vec<Box<dyn Permission>> {
+    Vec::new()
+}
+
+/// Whether the desktop shows tray icons. Without one, closing the window
+/// minimizes it instead of hiding it, and Quit lives in the app menu.
+#[cfg(target_os = "linux")]
+pub fn has_tray() -> bool {
+    crate::platform::linux_session::has_tray()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn has_tray() -> bool {
+    true
+}

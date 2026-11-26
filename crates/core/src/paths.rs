@@ -7,22 +7,46 @@ use std::path::{Path, PathBuf};
 /// The per-user data folder, `$XDG_DATA_HOME/pc-wellbeing` (by default
 /// `~/.local/share/pc-wellbeing`), created with mode 0700 if missing.
 pub fn data_dir() -> io::Result<PathBuf> {
-    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty());
-    let data_home = match var("XDG_DATA_HOME") {
-        Some(dir) => PathBuf::from(dir),
-        None => {
-            let home = var("HOME").ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "neither XDG_DATA_HOME nor HOME is set",
-                )
-            })?;
-            PathBuf::from(home).join(".local/share")
-        }
-    };
-    let dir = data_home.join("pc-wellbeing");
+    let dir = data_home()?.join("pc-wellbeing");
     create_private_dir(&dir)?;
     Ok(dir)
+}
+
+/// `$XDG_DATA_HOME`, by default `~/.local/share`.
+pub fn data_home() -> io::Result<PathBuf> {
+    xdg_dir("XDG_DATA_HOME", ".local/share")
+}
+
+/// `$XDG_CONFIG_HOME`, by default `~/.config`.
+pub fn config_home() -> io::Result<PathBuf> {
+    xdg_dir("XDG_CONFIG_HOME", ".config")
+}
+
+/// The folder for rotating logs inside [`data_dir`], created if missing.
+pub fn log_dir() -> io::Result<PathBuf> {
+    let dir = data_dir()?.join("logs");
+    create_private_dir(&dir)?;
+    Ok(dir)
+}
+
+/// `$var` when set to an absolute path, as the XDG spec asks, otherwise
+/// `$HOME/default`.
+fn xdg_dir(var: &str, default: &str) -> io::Result<PathBuf> {
+    if let Some(dir) = std::env::var_os(var)
+        .map(PathBuf::from)
+        .filter(|d| d.is_absolute())
+    {
+        return Ok(dir);
+    }
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("neither {var} nor HOME is set"),
+            )
+        })?;
+    Ok(PathBuf::from(home).join(default))
 }
 
 /// The default database file inside [`data_dir`].

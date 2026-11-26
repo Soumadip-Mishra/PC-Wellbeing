@@ -289,6 +289,7 @@ fn track(_: &mut Storage, _: &Calendar, _: &TrackOptions) -> Result<()> {
 /// "org.gnome.Ptyxis (Terminal)  [kept awake]".
 fn describe_status(status: &Status) -> String {
     match status {
+        Status::Paused { until } => format!("paused until {until}"),
         Status::Locked => "locked".to_owned(),
         Status::Idle => "idle".to_owned(),
         Status::NoWindow => "no window focused".to_owned(),

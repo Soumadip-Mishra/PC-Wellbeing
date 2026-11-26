@@ -44,3 +44,46 @@ export function LoadError({ message, onRetry }: { message: string; onRetry: () =
     </div>
   );
 }
+
+/** A titled group of setting rows, divided by hairlines. */
+export function SettingsGroup({ title, id, children }: { title: string; id?: string; children: ReactNode }) {
+  return (
+    <section id={id} aria-labelledby={id ? `${id}-title` : undefined} className="scroll-mt-4">
+      <h2 id={id ? `${id}-title` : undefined} className="px-1 pb-2 text-sm font-semibold">
+        {title}
+      </h2>
+      <div className={`${card} divide-y divide-border overflow-hidden`}>{children}</div>
+    </section>
+  );
+}
+
+/** A setting row: label and help on the left, the control on the right. */
+export function Row({
+  label,
+  help,
+  htmlFor,
+  children,
+}: {
+  label: string;
+  help?: string;
+  htmlFor?: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
+      <div className="min-w-0 flex-1 basis-48">
+        <label htmlFor={htmlFor} className="block text-[15px]">
+          {label}
+        </label>
+        {help && <p className="mt-0.5 text-sm text-muted">{help}</p>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** Secondary button styles shared by settings and onboarding. */
+export const button =
+  "rounded-full border border-border bg-surface px-3.5 py-1.5 text-sm font-medium text-text hover:bg-track disabled:opacity-60";
+export const primaryButton =
+  "rounded-full bg-accent px-4 py-2 text-sm font-semibold text-surface hover:opacity-90 disabled:opacity-60";

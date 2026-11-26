@@ -124,6 +124,16 @@ impl Sessionizer {
         &self.config
     }
 
+    /// Turns title recording on or off from the next input on. Turning it
+    /// off also drops the title of the window in focus, so it is never
+    /// written again.
+    pub fn set_record_titles(&mut self, on: bool) {
+        self.config.record_titles = on;
+        if !on && let Some(focus) = &mut self.focus {
+            focus.title = None;
+        }
+    }
+
     /// The span currently being recorded, if any.
     pub fn current(&self) -> Option<&Focus> {
         self.open.as_ref().map(|o| &o.focus)

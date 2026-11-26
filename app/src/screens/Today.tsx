@@ -4,7 +4,6 @@ import { Empty, LoadError, card } from "../components/Card";
 import { DateSwitcher } from "../components/DateSwitcher";
 import { MeasureTabs, type Measure } from "../components/MeasureTabs";
 import { Ring } from "../components/Ring";
-import { StatusBanner } from "../components/StatusBanner";
 import { dayReport, type DayReport } from "../lib/api";
 import { changeText } from "../lib/format";
 import { useReport } from "../lib/hooks";
@@ -30,8 +29,6 @@ export function Today({ date, onDateChange, onOpenApp }: Props) {
 
   return (
     <div className="flex flex-col gap-4">
-      <StatusBanner />
-
       {report && <DateSwitcher date={report.date} today={report.today} firstDay={report.firstDay} onChange={select} />}
 
       {error && <LoadError message={strings.loadError(error)} onRetry={reload} />}

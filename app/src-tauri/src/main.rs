@@ -5,26 +5,43 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod control;
+mod export;
 mod icons;
+mod logging;
+mod maintenance;
+mod reminders;
+mod text;
 mod tracking;
 mod tray;
 
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use jiff::SignedDuration;
 use pcw_core::categories::{self, Guess};
+use pcw_core::permissions::{self, AUTOSTART_FLAG, Context, Permission};
+use pcw_core::settings::{self, Settings};
 use pcw_core::storage::Storage;
-use tauri::{AppHandle, Manager, RunEvent, Runtime, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, WindowEvent};
 
-use crate::tracking::TrackerHandle;
+use crate::logging::{log_info, log_warn};
+use crate::tracking::{Listener, Live, TrackerHandle, TrackerStatus};
 
 const MAIN_WINDOW: &str = "main";
+/// The event that carries [`Live`] snapshots to the UI.
+const LIVE_EVENT: &str = "live";
 
 /// The UI's connection, used for reports and the user's own edits such as
-/// categories. The tracker thread writes spans through its own.
+/// categories and settings. The tracker thread writes spans through its own.
 pub struct AppState {
     db: Mutex<Storage>,
     /// Guesses categories for apps the user has not categorized.
     guess: Mutex<Box<dyn Guess + Send>>,
+    permissions: Vec<Box<dyn Permission>>,
+    /// Whether the desktop shows tray icons; without one, closing the
+    /// window minimizes it.
+    has_tray: bool,
 }
 
 /// Locks a mutex, recovering the data if a panicking thread poisoned it.
@@ -41,31 +58,139 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// Sends what the tracker thread reports to the tray, the window and the
+/// notification server.
+struct UiListener {
+    app: AppHandle,
+}
+
+impl Listener for UiListener {
+    fn live_changed(&self, live: &Live) {
+        tray::update(&self.app, live);
+        let _ = self.app.emit(LIVE_EVENT, live);
+    }
+
+    fn break_due(&self, used: SignedDuration, snooze: SignedDuration) {
+        reminders::break_due(&self.app, used, snooze);
+    }
+
+    fn break_taken(&self) {
+        reminders::break_taken(&self.app);
+    }
+}
+
+/// The Shell extension shipped with the app, or in development the copy in
+/// the repository.
+#[cfg(target_os = "linux")]
+fn extension_dir<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+    use pcw_core::platform::gnome::EXTENSION_UUID;
+    let bundled = app
+        .path()
+        .resource_dir()
+        .ok()
+        .map(|dir| dir.join("gnome-extension").join(EXTENSION_UUID));
+    let repo = cfg!(debug_assertions).then(|| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../gnome-extension")
+            .join(EXTENSION_UUID)
+    });
+    [bundled, repo]
+        .into_iter()
+        .flatten()
+        .find(|dir| dir.join("metadata.json").is_file())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn extension_dir<R: Runtime>(_app: &AppHandle<R>) -> Option<PathBuf> {
+    None
+}
+
 fn main() {
     let app = tauri::Builder::default()
         // Must come first: a second launch only shows the running app.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .register_uri_scheme_protocol(icons::SCHEME, icons::handle)
         .setup(|app| {
+            logging::init(pcw_core::paths::log_dir()?);
+            log_info!("PC Wellbeing {} starting.", env!("CARGO_PKG_VERSION"));
+
             let db_path = pcw_core::paths::default_db_path()?;
             let mut db = Storage::open(&db_path)?;
             db.calendar_or_default()?;
+            let saved = Settings::load(&db).unwrap_or_else(|e| {
+                log_warn!("Stored settings are invalid, using the defaults: {e}");
+                Settings::default()
+            });
+            let onboarded = settings::onboarded(&db).unwrap_or(false);
+            let has_tray = permissions::has_tray();
+            if !has_tray {
+                log_info!("No tray found: closing the window minimizes it.");
+            }
+            let context = Context {
+                extension_dir: extension_dir(app.handle()),
+                executable: Context::current_executable()?,
+            };
             app.manage(AppState {
                 db: Mutex::new(db),
                 guess: Mutex::new(categories::system_guesser()),
+                permissions: permissions::system_permissions(&context),
+                has_tray,
             });
             app.manage(icons::Icons::new());
-            app.manage(TrackerHandle::spawn(db_path)?);
-            tray::create(app.handle())?;
+            tray::create(app.handle(), &Live::new(TrackerStatus::Starting))?;
+            reminders::init(app.handle());
+            app.manage(TrackerHandle::spawn(
+                db_path,
+                UiListener {
+                    app: app.handle().clone(),
+                },
+            )?);
+            maintenance::spawn(app.handle().clone())?;
+            control::apply_theme(app.handle(), saved.theme);
+
+            // At login the app starts in the tray; the first-run setup and
+            // a manual launch open the window. Without a tray it starts
+            // minimized, so the launcher brings it back.
+            let at_login = std::env::args().any(|arg| arg == AUTOSTART_FLAG);
+            if !at_login || !onboarded {
+                show_main_window(app.handle());
+            } else if !has_tray && let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+                let _ = window.show();
+                let _ = window.minimize();
+            }
+
+            // Checked off the main thread: D-Bus calls and gsettings.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let state = handle.state::<AppState>();
+                for permission in &state.permissions {
+                    log_info!(
+                        "Permission {}: {}.",
+                        permission.id().as_str(),
+                        permission.status().as_str()
+                    );
+                }
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the window keeps tracking; Quit lives in the tray.
+            // Closing the window keeps tracking; Quit lives in the tray, or
+            // in the app menu when there is no tray.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = window.hide();
+                let has_tray = window
+                    .app_handle()
+                    .try_state::<AppState>()
+                    .is_none_or(|state| state.has_tray);
+                let _ = if has_tray {
+                    window.hide()
+                } else {
+                    window.minimize()
+                };
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -75,7 +200,24 @@ fn main() {
             commands::categories_report,
             commands::set_app_category,
             commands::set_app_excluded,
-            commands::tracker_status
+            control::live_status,
+            control::get_settings,
+            control::save_settings,
+            control::pause_tracking,
+            control::snooze_break,
+            control::skip_break,
+            control::calendar_settings,
+            control::time_zones,
+            control::save_calendar,
+            control::permissions,
+            control::grant_permission,
+            control::set_start_at_login,
+            control::onboarding_status,
+            control::finish_onboarding,
+            control::export_data,
+            control::export_logs,
+            control::delete_all_data,
+            control::request_quit
         ])
         .build(tauri::generate_context!())
         .expect("PC Wellbeing failed to start");
@@ -85,6 +227,7 @@ fn main() {
             && let Some(tracker) = app.try_state::<TrackerHandle>()
         {
             tracker.stop();
+            log_info!("PC Wellbeing quit.");
         }
     });
 }
