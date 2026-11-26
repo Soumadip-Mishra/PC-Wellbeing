@@ -14,6 +14,8 @@ use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Span, Timestamp};
 
 const MINUTES_PER_DAY: u16 = 24 * 60;
+/// 4:00 AM.
+pub const DEFAULT_DAY_START_MINUTES: u16 = 4 * 60;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CalendarError {
@@ -69,6 +71,19 @@ impl CalendarConfig {
             day_start_minutes,
             week_start,
         })
+    }
+
+    /// The defaults used until onboarding asks: the system time zone (UTC if
+    /// it has no IANA name), days starting at 4:00 AM, weeks on Monday.
+    pub fn system_default() -> Self {
+        let system = TimeZone::try_system().ok();
+        let zone = system
+            .as_ref()
+            .and_then(TimeZone::iana_name)
+            .unwrap_or("UTC");
+        Self::new(zone, DEFAULT_DAY_START_MINUTES, Weekday::Monday)
+            .or_else(|_| Self::new("UTC", DEFAULT_DAY_START_MINUTES, Weekday::Monday))
+            .expect("UTC is always a known time zone")
     }
 
     pub fn time_zone(&self) -> &str {

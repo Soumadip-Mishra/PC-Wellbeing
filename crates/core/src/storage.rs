@@ -239,6 +239,14 @@ impl Storage {
         .collect()
     }
 
+    /// Start of the oldest stored span, if any.
+    pub fn earliest_start(&self) -> Result<Option<Timestamp>> {
+        let first: Option<i64> =
+            self.conn
+                .query_row("SELECT MIN(start_ts) FROM events", [], |row| row.get(0))?;
+        first.map(from_ms).transpose()
+    }
+
     /// The stored calendar history, or `None` before onboarding sets it.
     pub fn load_calendar(&self) -> Result<Option<Calendar>> {
         let mut stmt = self.conn.prepare_cached(
@@ -262,6 +270,18 @@ impl Storage {
             history.push((from_ms(from)?, config));
         }
         Ok(Calendar::from_history(history))
+    }
+
+    /// The stored calendar, or a new one from
+    /// [`CalendarConfig::system_default`], saved so later runs group days the
+    /// same way. The flag is `true` when the calendar was just created.
+    pub fn calendar_or_default(&mut self) -> Result<(Calendar, bool)> {
+        if let Some(calendar) = self.load_calendar()? {
+            return Ok((calendar, false));
+        }
+        let calendar = Calendar::new(CalendarConfig::system_default());
+        self.save_calendar(&calendar)?;
+        Ok((calendar, true))
     }
 
     /// Replaces the stored calendar history with `calendar`'s.

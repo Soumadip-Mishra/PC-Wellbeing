@@ -1,0 +1,259 @@
+//! Installed desktop entries and app icons, found through the XDG base
+//! directories the way GNOME finds them.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::model::AppId;
+
+/// `$XDG_DATA_HOME` (or `~/.local/share`) followed by `$XDG_DATA_DIRS` (or
+/// `/usr/local/share:/usr/share`), highest priority first. Flatpak and Snap
+/// add their export folders to `$XDG_DATA_DIRS`.
+pub fn data_dirs() -> Vec<PathBuf> {
+    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+    let data_home = var("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".local/share")));
+    let data_dirs = var("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    data_home
+        .into_iter()
+        .chain(std::env::split_paths(&data_dirs))
+        .collect()
+}
+
+/// The `[Desktop Entry]` keys PC Wellbeing uses.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DesktopEntry {
+    pub no_display: bool,
+    pub startup_wm_class: Option<String>,
+    /// An icon name to look up in the icon theme, or an absolute path.
+    pub icon: Option<String>,
+}
+
+impl DesktopEntry {
+    pub fn parse(text: &str) -> Self {
+        let mut entry = Self::default();
+        let mut in_main_group = false;
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                in_main_group = line == "[Desktop Entry]";
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=').filter(|_| in_main_group) else {
+                continue;
+            };
+            let value = value.trim();
+            match key.trim() {
+                "NoDisplay" => entry.no_display = value == "true",
+                "StartupWMClass" => entry.startup_wm_class = Some(value.to_owned()),
+                "Icon" if !value.is_empty() => entry.icon = Some(value.to_owned()),
+                _ => {}
+            }
+        }
+        entry
+    }
+}
+
+/// The desktop file with ID `id` in the first of `app_dirs` that has one.
+pub fn find_desktop_file(app_dirs: &[PathBuf], id: &str) -> Option<PathBuf> {
+    let file = format!("{id}.desktop");
+    app_dirs
+        .iter()
+        .map(|dir| dir.join(&file))
+        .find(|path| path.is_file())
+}
+
+/// Icon sizes to try, best first: scalable, then large enough to stay sharp
+/// at the sizes the UI draws, then whatever exists.
+const ICON_SIZES: &[&str] = &[
+    "scalable", "256x256", "512x512", "128x128", "96x96", "64x64", "48x48", "32x32",
+];
+const ICON_EXTENSIONS: &[&str] = &["svg", "png"];
+
+/// Finds the icon file for an app: the `Icon` of its desktop entry, looked
+/// up in the hicolor theme every app installs into, then in `pixmaps`.
+#[derive(Debug)]
+pub struct IconFinder {
+    data_dirs: Vec<PathBuf>,
+    found: HashMap<AppId, PathBuf>,
+}
+
+impl IconFinder {
+    pub fn from_env() -> Self {
+        Self::new(data_dirs())
+    }
+
+    pub fn new(data_dirs: Vec<PathBuf>) -> Self {
+        Self {
+            data_dirs,
+            found: HashMap::new(),
+        }
+    }
+
+    /// An SVG or PNG file for `app_id`, if one is installed. Found icons are
+    /// cached; misses are looked up again next time, so an app installed
+    /// later gets its icon.
+    pub fn find(&mut self, app_id: &AppId) -> Option<PathBuf> {
+        if let Some(path) = self.found.get(app_id) {
+            return Some(path.clone());
+        }
+        let path = self.lookup(app_id)?;
+        self.found.insert(app_id.clone(), path.clone());
+        Some(path)
+    }
+
+    fn lookup(&self, app_id: &AppId) -> Option<PathBuf> {
+        let id = app_id.as_str();
+        if id.is_empty() || id.contains('/') || id == AppId::SYSTEM || id == AppId::UNKNOWN {
+            return None;
+        }
+        let app_dirs: Vec<PathBuf> = self
+            .data_dirs
+            .iter()
+            .map(|d| d.join("applications"))
+            .collect();
+        let icon = find_desktop_file(&app_dirs, id)
+            .and_then(|path| fs::read_to_string(path).ok())
+            .and_then(|text| DesktopEntry::parse(&text).icon)
+            // Windows without a desktop file are named after their class,
+            // which is often also an icon name.
+            .unwrap_or_else(|| id.to_owned());
+
+        if Path::new(&icon).is_absolute() {
+            let path = PathBuf::from(&icon);
+            return (is_image(&path) && path.is_file()).then_some(path);
+        }
+        if icon.contains('/') {
+            return None;
+        }
+        // `Icon=foo.png` is not allowed by the spec but happens.
+        let name = icon
+            .strip_suffix(".png")
+            .or_else(|| icon.strip_suffix(".svg"))
+            .unwrap_or(&icon);
+        self.theme_icon(name)
+    }
+
+    fn theme_icon(&self, name: &str) -> Option<PathBuf> {
+        let in_theme = self.data_dirs.iter().flat_map(|dir| {
+            ICON_SIZES
+                .iter()
+                .map(move |size| dir.join("icons/hicolor").join(size).join("apps"))
+        });
+        let loose = self
+            .data_dirs
+            .iter()
+            .flat_map(|dir| [dir.join("icons"), dir.join("pixmaps")]);
+        in_theme.chain(loose).find_map(|dir| {
+            ICON_EXTENSIONS
+                .iter()
+                .map(|ext| dir.join(format!("{name}.{ext}")))
+                .find(|path| path.is_file())
+        })
+    }
+}
+
+fn is_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ICON_EXTENSIONS.contains(&e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Tmp(PathBuf);
+
+    impl Tmp {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "pcw-icons-{}-{}",
+                std::process::id(),
+                jiff::Timestamp::now().as_nanosecond()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn write(&self, path: &str, text: &str) -> PathBuf {
+            let path = self.0.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            path
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn parses_only_the_main_group() {
+        let entry = DesktopEntry::parse(
+            "[Desktop Entry]\nName=Firefox\nIcon = firefox\nNoDisplay=true\n\
+             [Desktop Action new]\nIcon=other\nStartupWMClass=x\n",
+        );
+        assert_eq!(
+            entry,
+            DesktopEntry {
+                no_display: true,
+                startup_wm_class: None,
+                icon: Some("firefox".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn finds_icons_by_desktop_entry_theme_and_class() {
+        let tmp = Tmp::new();
+        let user = tmp.0.join("user");
+        let system = tmp.0.join("system");
+        tmp.write(
+            "system/applications/org.gnome.Ptyxis.desktop",
+            "[Desktop Entry]\nIcon=org.gnome.Ptyxis\n",
+        );
+        let ptyxis_png = tmp.write("system/icons/hicolor/48x48/apps/org.gnome.Ptyxis.png", "");
+        let ptyxis_svg = tmp.write(
+            "system/icons/hicolor/scalable/apps/org.gnome.Ptyxis.svg",
+            "",
+        );
+        let snap_icon = tmp.write("snap/firefox/icon.png", "");
+        tmp.write(
+            "system/applications/firefox_firefox.desktop",
+            &format!("[Desktop Entry]\nIcon={}\n", snap_icon.display()),
+        );
+        tmp.write(
+            "system/applications/odd.desktop",
+            "[Desktop Entry]\nIcon=odd.png\n",
+        );
+        let odd = tmp.write("system/pixmaps/odd.png", "");
+        let class_icon = tmp.write("user/icons/hicolor/128x128/apps/someclass.png", "");
+        tmp.write(
+            "system/applications/broken.desktop",
+            "[Desktop Entry]\nIcon=/etc/passwd\n",
+        );
+
+        let mut finder = IconFinder::new(vec![user, system]);
+        let find = |f: &mut IconFinder, id: &str| f.find(&AppId::new(id));
+        assert_eq!(
+            find(&mut finder, "org.gnome.Ptyxis"),
+            Some(ptyxis_svg.clone())
+        );
+        assert_ne!(find(&mut finder, "org.gnome.Ptyxis"), Some(ptyxis_png));
+        assert_eq!(find(&mut finder, "firefox_firefox"), Some(snap_icon));
+        assert_eq!(find(&mut finder, "odd"), Some(odd));
+        assert_eq!(find(&mut finder, "someclass"), Some(class_icon));
+        assert_eq!(find(&mut finder, "broken"), None, "only SVG and PNG files");
+        assert_eq!(find(&mut finder, "system"), None);
+        assert_eq!(find(&mut finder, "../escape"), None);
+        assert_eq!(find(&mut finder, "missing"), None);
+
+        // Found icons are cached even if the file disappears.
+        fs::remove_file(&ptyxis_svg).unwrap();
+        assert_eq!(find(&mut finder, "org.gnome.Ptyxis"), Some(ptyxis_svg));
+    }
+}

@@ -13,6 +13,8 @@ pub mod linux;
 #[cfg(target_os = "linux")]
 pub mod linux_audio;
 #[cfg(target_os = "linux")]
+pub mod linux_desktop;
+#[cfg(target_os = "linux")]
 pub mod linux_proc;
 
 use std::collections::{BTreeSet, HashSet};

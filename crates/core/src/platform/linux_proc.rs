@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::PlatformError;
+use super::linux_desktop::{DesktopEntry, data_dirs, find_desktop_file};
 use crate::model::AppId;
 
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
@@ -155,50 +156,15 @@ struct DesktopIds {
     cache: HashMap<String, (Option<String>, Instant)>,
 }
 
-/// The `[Desktop Entry]` keys that tie an entry to its windows.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct DesktopEntry {
-    no_display: bool,
-    startup_wm_class: Option<String>,
-}
-
-impl DesktopEntry {
-    fn parse(text: &str) -> Self {
-        let mut entry = Self::default();
-        let mut in_main_group = false;
-        for line in text.lines().map(str::trim) {
-            if line.starts_with('[') {
-                in_main_group = line == "[Desktop Entry]";
-                continue;
-            }
-            let Some((key, value)) = line.split_once('=').filter(|_| in_main_group) else {
-                continue;
-            };
-            match key.trim() {
-                "NoDisplay" => entry.no_display = value.trim() == "true",
-                "StartupWMClass" => entry.startup_wm_class = Some(value.trim().to_owned()),
-                _ => {}
-            }
-        }
-        entry
-    }
-}
-
 impl DesktopIds {
     /// The `applications` directories from the XDG base directory spec.
     fn from_env() -> Self {
-        let var = |name| std::env::var_os(name).filter(|v| !v.is_empty());
-        let data_home = var("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".local/share")));
-        let data_dirs =
-            var("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-        let dirs = data_home
-            .into_iter()
-            .chain(std::env::split_paths(&data_dirs))
-            .map(|dir| dir.join("applications"))
-            .collect();
-        Self::new(dirs)
+        Self::new(
+            data_dirs()
+                .into_iter()
+                .map(|dir| dir.join("applications"))
+                .collect(),
+        )
     }
 
     fn new(dirs: Vec<PathBuf>) -> Self {
@@ -230,12 +196,7 @@ impl DesktopIds {
 
     /// The entry with desktop ID `id`, from the first directory that has it.
     fn entry(&self, id: &str) -> Option<DesktopEntry> {
-        let file = format!("{id}.desktop");
-        let path = self
-            .dirs
-            .iter()
-            .map(|dir| dir.join(&file))
-            .find(|path| path.is_file())?;
+        let path = find_desktop_file(&self.dirs, id)?;
         Some(DesktopEntry::parse(
             &fs::read_to_string(path).unwrap_or_default(),
         ))

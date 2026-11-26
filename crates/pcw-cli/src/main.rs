@@ -5,16 +5,14 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use jiff::civil::{Date, Weekday};
-use jiff::tz::TimeZone;
+use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
-use pcw_core::background::DEFAULT_CPU_THRESHOLD;
-use pcw_core::calendar::{Calendar, CalendarConfig};
+use pcw_core::calendar::Calendar;
 use pcw_core::model::{AppId, Reason};
 use pcw_core::storage::Storage;
+use pcw_core::tracker::{Status, TrackerSettings};
 
 const USAGE: &str = "\
 Usage: pcw-cli <command> [options]
@@ -34,9 +32,6 @@ Options:
   --cpu-log <file>     While tracking, append every app's CPU use to a CSV file,
                        to calibrate the background CPU threshold
   -h, --help           Show this help";
-
-const DEFAULT_IDLE_THRESHOLD_SECS: u64 = 5 * 60;
-const DEFAULT_DAY_START_MINUTES: u16 = 4 * 60;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
@@ -116,7 +111,7 @@ fn main() -> Result<()> {
     };
     let path = match args.db.clone() {
         Some(path) => path,
-        None => default_db_path()?,
+        None => pcw_core::paths::default_db_path().context("finding the data folder")?,
     };
     let mut db = Storage::open(&path).with_context(|| format!("opening {}", path.display()))?;
     let calendar = ensure_calendar(&mut db)?;
@@ -147,64 +142,19 @@ fn main() -> Result<()> {
     }
 }
 
-fn default_db_path() -> Result<PathBuf> {
-    let data_home = match std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
-        None => {
-            let home = std::env::var_os("HOME").context("neither XDG_DATA_HOME nor HOME is set")?;
-            PathBuf::from(home).join(".local/share")
-        }
-    };
-    let dir = data_home.join("pc-wellbeing");
-    create_private_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    Ok(dir.join("pcw.db"))
-}
-
-#[cfg(unix)]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-}
-
-#[cfg(not(unix))]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)
-}
-
 /// Loads the calendar, creating one from the system time zone on first use.
 /// The desktop app will ask for these values during onboarding instead.
 fn ensure_calendar(db: &mut Storage) -> Result<Calendar> {
-    if let Some(calendar) = db.load_calendar()? {
-        return Ok(calendar);
+    let (calendar, created) = db.calendar_or_default()?;
+    if created {
+        eprintln!(
+            "First run: calendar set to {}, day starts 4:00 AM, weeks start Monday.",
+            calendar
+                .config_at(Timestamp::now())
+                .zone_label(Timestamp::now())
+        );
     }
-    let system = TimeZone::try_system().ok();
-    let zone = system
-        .as_ref()
-        .and_then(TimeZone::iana_name)
-        .unwrap_or("UTC");
-    let config = CalendarConfig::new(zone, DEFAULT_DAY_START_MINUTES, Weekday::Monday)?;
-    eprintln!(
-        "First run: calendar set to {}, day starts 4:00 AM, weeks start Monday.",
-        config.zone_label(Timestamp::now())
-    );
-    let calendar = Calendar::new(config);
-    db.save_calendar(&calendar)?;
     Ok(calendar)
-}
-
-/// The background CPU threshold in percent of one core.
-fn cpu_threshold(db: &Storage) -> Result<f64> {
-    match db.setting("background_cpu_percent")? {
-        Some(value) => value
-            .parse::<f64>()
-            .ok()
-            .filter(|p| p.is_finite() && *p >= 0.0)
-            .with_context(|| format!("invalid background_cpu_percent setting {value:?}")),
-        None => Ok(DEFAULT_CPU_THRESHOLD),
-    }
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -214,42 +164,26 @@ struct TrackOptions {
     cpu_log: Option<PathBuf>,
 }
 
-fn idle_threshold(db: &Storage) -> Result<Duration> {
-    let secs = match db.setting("idle_threshold_secs")? {
-        Some(value) => value
-            .parse()
-            .with_context(|| format!("invalid idle_threshold_secs setting {value:?}"))?,
-        None => DEFAULT_IDLE_THRESHOLD_SECS,
-    };
-    Ok(Duration::from_secs(secs))
-}
-
 #[cfg(target_os = "linux")]
 fn track(db: &mut Storage, calendar: &Calendar, options: &TrackOptions) -> Result<()> {
-    use pcw_core::background::{BackgroundConfig, BackgroundSessionizer, Rules, active_apps};
-    use pcw_core::platform::gnome::{EXTENSION_UUID, Gnome};
-    use pcw_core::platform::linux::LinuxBackground;
-    use pcw_core::platform::{self, BackgroundHealth, BackgroundSource, Health};
-    use pcw_core::sessionizer::{Sessionizer, SessionizerConfig};
+    use pcw_core::lock::TrackerLock;
+    use pcw_core::tracker::{self, Event, POLL_INTERVAL, TrackerSettings};
 
-    const POLL_INTERVAL: Duration = Duration::from_secs(1);
-
-    let threshold = idle_threshold(db)?;
-    let cpu_threshold = cpu_threshold(db)?;
-    let mut gnome = Gnome::connect().context("connecting to the session D-Bus")?;
-    let mut sessionizer = Sessionizer::new(SessionizerConfig {
-        record_titles: options.record_titles,
-        ..SessionizerConfig::default()
-    });
-    let mut background = match LinuxBackground::start() {
-        Ok(source) => Some(source),
-        Err(e) => {
-            eprintln!("! Background time unavailable, recording foreground only: {e}");
-            None
-        }
+    let Some(_lock) = TrackerLock::try_acquire(&options.db_path)
+        .with_context(|| format!("locking {}", options.db_path.display()))?
+    else {
+        bail!(
+            "another tracker is already recording into {}. Is the PC Wellbeing app running?",
+            options.db_path.display()
+        );
     };
-    let mut bg_sessionizer = BackgroundSessionizer::new(BackgroundConfig::default());
-    let bg_interval = bg_sessionizer.config().sample_interval;
+    let mut settings = TrackerSettings::load(db)?;
+    settings.record_titles |= options.record_titles;
+    let (mut tracker, background_error) = tracker::start_gnome(settings, options.cpu_log.is_some())
+        .context("connecting to the session D-Bus")?;
+    if let Some(e) = background_error {
+        eprintln!("! Background time unavailable, recording foreground only: {e}");
+    }
     let mut cpu_log = options.cpu_log.as_deref().map(CpuLog::open).transpose()?;
     let tz = calendar.config_at(Timestamp::now()).tz().clone();
     let clock = |ts: Timestamp| tz.to_datetime(ts).time().strftime("%H:%M:%S").to_string();
@@ -269,133 +203,48 @@ fn track(db: &mut Storage, calendar: &Calendar, options: &TrackOptions) -> Resul
     });
 
     println!(
-        "Tracking into {} (idle after {} min, background CPU over {cpu_threshold}% of a core). \
+        "Tracking into {} (idle after {} min, background CPU over {}% of a core). \
          Type q and Enter, or press Ctrl+D, to stop.",
         options.db_path.display(),
-        threshold.as_secs() / 60
+        tracker.settings().idle_threshold.as_secs() / 60,
+        tracker.settings().cpu_threshold
     );
-    let mut last_state = String::new();
-    let mut last_health = Health::default();
-    let mut last_bg_health = BackgroundHealth::default();
-    let mut last_bg_state = String::new();
-    let mut last_app: Option<AppId> = None;
-    let mut excluded = db.excluded_apps()?;
-    let mut next_bg_sample = Timestamp::now();
 
     loop {
         let now = Timestamp::now();
-        let mut reading = platform::poll(&mut gnome, threshold);
-        reading.exclude(&excluded);
-        if let (Some(source), Some(window)) = (&mut background, &reading.window) {
-            source.window_focused(window);
-        }
-        if reading.observed.idle
-            && let Some(source) = &mut background
-            && let Ok(playing) = source.playing()
-        {
-            reading.credit_audio(&playing);
-        }
-
-        if reading.health != last_health {
-            if let Some(e) = &reading.health.focus {
-                eprintln!(
-                    "! Focused app unavailable, counting as Unknown app. Is the {EXTENSION_UUID} \
-                     extension enabled? ({e})"
-                );
-            } else if last_health.focus.is_some() {
-                eprintln!("Focused app available again.");
-            }
-            for (source, err) in [
-                ("idle monitor", &reading.health.idle),
-                ("lock state", &reading.health.lock),
-                ("idle inhibitors", &reading.health.keep_awake),
-            ] {
-                if let Some(e) = err {
-                    eprintln!("! {source} unavailable: {e}");
-                }
-            }
-            last_health = reading.health.clone();
-        }
-
-        if let Some(window) = &reading.window
-            && last_app.as_ref() != Some(&window.focus.app_id)
-        {
-            if !excluded.contains(&window.focus.app_id) {
-                db.remember_app_name(&window.focus.app_id, &window.name)?;
-            }
-            last_app = Some(window.focus.app_id.clone());
-        }
-
-        let obs = &reading.observed;
-        let state = match &reading.window {
-            _ if obs.locked => "locked".to_owned(),
-            _ if obs.idle && !obs.keep_awake => "idle".to_owned(),
-            Some(w) if obs.focus.is_none() => format!("{} (not tracked)", w.focus.app_id),
-            None => "no window focused".to_owned(),
-            Some(w) => {
-                let awake = if obs.idle { "  [kept awake]" } else { "" };
-                let title = w.focus.title.as_deref().filter(|_| options.record_titles);
-                match title {
-                    Some(t) => format!("{} ({}){awake}  {t}", w.focus.app_id, w.name),
-                    None => format!("{} ({}){awake}", w.focus.app_id, w.name),
-                }
-            }
-        };
-        if state != last_state {
-            println!("{}  {state}", clock(now));
-            last_state = state;
-        }
-
-        let locked = reading.observed.locked;
-        let focused = reading.window.as_ref().map(|w| w.focus.app_id.clone());
-        db.apply(&sessionizer.observe(now, reading.observed))?;
-
-        if let Some(source) = &mut background
-            && now >= next_bg_sample
-        {
-            next_bg_sample = now + bg_interval;
-            excluded = db.excluded_apps()?;
-            let sample = source.sample();
-
-            if sample.health != last_bg_health {
-                for (what, err, was) in [
-                    ("Background CPU", &sample.health.cpu, &last_bg_health.cpu),
-                    (
-                        "Audio playback",
-                        &sample.health.audio,
-                        &last_bg_health.audio,
-                    ),
-                ] {
-                    match (err, was) {
-                        (Some(e), _) => eprintln!("! {what} unavailable: {e}"),
-                        (None, Some(_)) => eprintln!("{what} available again."),
-                        (None, None) => {}
+        for event in tracker.tick(db, now)? {
+            match event {
+                Event::Status(status) => println!("{}  {}", clock(now), describe_status(&status)),
+                Event::Health { now, before } => report_health(&now, &before),
+                Event::BackgroundHealth { now, before } => {
+                    for (what, err, was) in [
+                        ("Background CPU", &now.cpu, &before.cpu),
+                        ("Audio playback", &now.audio, &before.audio),
+                    ] {
+                        match (err, was) {
+                            (Some(e), _) => eprintln!("! {what} unavailable: {e}"),
+                            (None, Some(_)) => eprintln!("{what} available again."),
+                            (None, None) => {}
+                        }
                     }
                 }
-                last_bg_health = sample.health.clone();
+                Event::Background(active) => {
+                    println!(
+                        "{}  background: {}",
+                        clock(now),
+                        describe_background(&active)
+                    );
+                }
+                Event::Sample {
+                    at,
+                    activity,
+                    focused,
+                } => {
+                    if let Some(log) = &mut cpu_log {
+                        log.write(at, &activity, focused.as_ref())?;
+                    }
+                }
             }
-
-            if let Some(log) = &mut cpu_log
-                && !locked
-            {
-                log.write(now, &sample.activity, focused.as_ref())?;
-            }
-
-            let active = active_apps(
-                &sample.activity,
-                &Rules {
-                    cpu_threshold,
-                    foreground: sessionizer.current().map(|f| &f.app_id),
-                    locked,
-                    excluded: &excluded,
-                },
-            );
-            let bg_state = describe_background(&active);
-            if bg_state != last_bg_state {
-                println!("{}  background: {bg_state}", clock(now));
-                last_bg_state = bg_state;
-            }
-            db.apply(&bg_sessionizer.sample(now, &active))?;
         }
 
         match stop_rx.recv_timeout(POLL_INTERVAL) {
@@ -404,15 +253,59 @@ fn track(db: &mut Storage, calendar: &Calendar, options: &TrackOptions) -> Resul
         }
     }
 
-    db.apply(&sessionizer.finish(Timestamp::now()))?;
-    db.apply(&bg_sessionizer.finish())?;
+    tracker.finish(db, Timestamp::now())?;
     println!("Stopped.");
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn report_health(now: &pcw_core::platform::Health, before: &pcw_core::platform::Health) {
+    use pcw_core::platform::gnome::EXTENSION_UUID;
+    if let Some(e) = &now.focus {
+        eprintln!(
+            "! Focused app unavailable, counting as Unknown app. Is the {EXTENSION_UUID} \
+             extension enabled? ({e})"
+        );
+    } else if before.focus.is_some() {
+        eprintln!("Focused app available again.");
+    }
+    for (source, err) in [
+        ("idle monitor", &now.idle),
+        ("lock state", &now.lock),
+        ("idle inhibitors", &now.keep_awake),
+    ] {
+        if let Some(e) = err {
+            eprintln!("! {source} unavailable: {e}");
+        }
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
 fn track(_: &mut Storage, _: &Calendar, _: &TrackOptions) -> Result<()> {
     bail!("tracking is only implemented for GNOME on Linux so far")
+}
+
+/// One line for the tracker's current state, such as
+/// "org.gnome.Ptyxis (Terminal)  [kept awake]".
+fn describe_status(status: &Status) -> String {
+    match status {
+        Status::Locked => "locked".to_owned(),
+        Status::Idle => "idle".to_owned(),
+        Status::NoWindow => "no window focused".to_owned(),
+        Status::NotTracked { app_id } => format!("{app_id} (not tracked)"),
+        Status::Focused {
+            app_id,
+            name,
+            title,
+            kept_awake,
+        } => {
+            let awake = if *kept_awake { "  [kept awake]" } else { "" };
+            match title {
+                Some(t) => format!("{app_id} ({name}){awake}  {t}"),
+                None => format!("{app_id} ({name}){awake}"),
+            }
+        }
+    }
 }
 
 /// A CSV of every app's CPU use per background sample, kept for a day to
@@ -516,7 +409,7 @@ fn summarize_cpu(samples: BTreeMap<String, Vec<f64>>, threshold: f64) -> Vec<Cpu
 }
 
 fn cpu_report(db: &Storage, file: &Path) -> Result<()> {
-    let threshold = cpu_threshold(db)?;
+    let threshold = TrackerSettings::load(db)?.cpu_threshold;
     let text =
         std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
     let stats = summarize_cpu(parse_cpu_log(&text)?, threshold);
@@ -696,6 +589,26 @@ mod tests {
         assert!(args(&["dance"]).is_err());
         assert!(args(&["today", "--date"]).is_err());
         assert!(args(&["today", "--date", "25/11/2026"]).is_err());
+    }
+
+    #[test]
+    fn describes_tracker_status() {
+        assert_eq!(describe_status(&Status::Idle), "idle");
+        assert_eq!(
+            describe_status(&Status::NotTracked {
+                app_id: AppId::new("code")
+            }),
+            "code (not tracked)"
+        );
+        assert_eq!(
+            describe_status(&Status::Focused {
+                app_id: AppId::new("firefox"),
+                name: "Firefox".into(),
+                title: Some("News".into()),
+                kept_awake: true,
+            }),
+            "firefox (Firefox)  [kept awake]  News"
+        );
     }
 
     #[test]
