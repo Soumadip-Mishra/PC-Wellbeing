@@ -17,8 +17,9 @@ use jiff::{SignedDuration, Timestamp};
 use crate::model::{AppId, EventKind, Reason, Span};
 use crate::sessionizer::{SpanKey, SpanOp};
 
-/// Default CPU threshold, in percent of one core.
-pub const DEFAULT_CPU_THRESHOLD: f64 = 2.0;
+/// Default CPU threshold, in percent of one core. Calibrated from a day of
+/// idle samples: idle Electron apps and Docker Desktop stay under 5%.
+pub const DEFAULT_CPU_THRESHOLD: f64 = 5.0;
 
 /// First key used for background spans. Foreground spans count up from 0, so
 /// both sessionizers can share one [`crate::storage::Storage`].
@@ -300,7 +301,7 @@ mod tests {
     fn audio_beats_cpu_and_threshold_is_exclusive() {
         let none = HashSet::new();
         let a = activity(
-            &[("player", 30.0), ("idle-tray", 2.0), ("compiler", 2.5)],
+            &[("player", 30.0), ("idle-tray", 5.0), ("compiler", 5.5)],
             &["player"],
         );
         assert_eq!(
