@@ -1,0 +1,18 @@
+[package]
+name = "pc-wellbeing"
+description = "PC Wellbeing desktop app: tray, tracker thread and dashboard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2.7.6", features = [] }
+
+[dependencies]
+jiff = "1.0.3"
+pcw-core = { path = "../../crates/core" }
+serde = { version = "1.0.229", features = ["derive"] }
+tauri = { version = "2.12.7", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2.5.5"
