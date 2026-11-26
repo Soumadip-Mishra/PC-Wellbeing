@@ -2,34 +2,48 @@ import { describe, expect, it } from "vitest";
 import type { AppRow } from "./api";
 import { ringArcs, ringSegments } from "./ring";
 
-const row = (appId: string, ms: number, kind: AppRow["kind"] = "app"): AppRow => ({
+const row = (
+  appId: string,
+  ms: number,
+  kind: AppRow["kind"] = "app",
+  category: AppRow["category"] = "other",
+): AppRow => ({
   appId,
   name: appId,
   ms,
   kind,
+  category,
 });
 
 describe("ringSegments", () => {
-  it("gives the top four apps their own color and folds the rest into Other", () => {
+  it("colors the top four apps by category and folds the rest into Other", () => {
     const rows = [
-      row("a", 50),
-      row("b", 40),
-      row("c", 30),
-      row("d", 20),
+      row("a", 50, "app", "browsing"),
+      row("b", 40, "app", "productive"),
+      row("c", 30, "app", "browsing"),
+      row("d", 20, "app", "social"),
       row("e", 10),
       row("system", 25, "system"),
     ];
     const segments = ringSegments(rows, 175);
     expect(segments.map((s) => s.key)).toEqual(["a", "b", "c", "d", "__other"]);
     expect(segments.map((s) => s.color)).toEqual([
-      "var(--series-1)",
-      "var(--series-2)",
-      "var(--series-3)",
-      "var(--series-4)",
+      "var(--cat-browsing)",
+      "var(--cat-productive)",
+      "var(--cat-browsing)",
+      "var(--cat-social)",
       "var(--series-other)",
     ]);
     expect(segments.at(-1)?.ms).toBe(35);
     expect(segments.reduce((sum, s) => sum + s.ms, 0)).toBe(175);
+  });
+
+  it("keeps an app's color when its rank changes", () => {
+    const monday = ringSegments([row("a", 50, "app", "browsing"), row("b", 40, "app", "productive")], 90);
+    const tuesday = ringSegments([row("b", 50, "app", "productive"), row("a", 40, "app", "browsing")], 90);
+    const colorOf = (segments: typeof monday, key: string) => segments.find((s) => s.key === key)?.color;
+    expect(colorOf(monday, "a")).toBe(colorOf(tuesday, "a"));
+    expect(colorOf(monday, "b")).toBe(colorOf(tuesday, "b"));
   });
 
   it("never gives System or Unknown app a color of their own", () => {

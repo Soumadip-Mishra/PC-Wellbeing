@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::categories::{self, Category, Guess};
 use crate::model::AppId;
 
 /// `$XDG_DATA_HOME` (or `~/.local/share`) followed by `$XDG_DATA_DIRS` (or
@@ -29,6 +30,8 @@ pub struct DesktopEntry {
     pub startup_wm_class: Option<String>,
     /// An icon name to look up in the icon theme, or an absolute path.
     pub icon: Option<String>,
+    /// The `Categories` list, such as `["Network", "WebBrowser"]`.
+    pub categories: Vec<String>,
 }
 
 impl DesktopEntry {
@@ -48,6 +51,14 @@ impl DesktopEntry {
                 "NoDisplay" => entry.no_display = value == "true",
                 "StartupWMClass" => entry.startup_wm_class = Some(value.to_owned()),
                 "Icon" if !value.is_empty() => entry.icon = Some(value.to_owned()),
+                "Categories" => {
+                    entry.categories = value
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|c| !c.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                }
                 _ => {}
             }
         }
@@ -62,6 +73,52 @@ pub fn find_desktop_file(app_dirs: &[PathBuf], id: &str) -> Option<PathBuf> {
         .iter()
         .map(|dir| dir.join(&file))
         .find(|path| path.is_file())
+}
+
+/// Guesses categories from the `Categories` of installed desktop files,
+/// after the table of well-known apps.
+#[derive(Debug)]
+pub struct DesktopGuess {
+    app_dirs: Vec<PathBuf>,
+    found: HashMap<AppId, Category>,
+}
+
+impl DesktopGuess {
+    pub fn from_env() -> Self {
+        Self::new(data_dirs())
+    }
+
+    pub fn new(data_dirs: Vec<PathBuf>) -> Self {
+        Self {
+            app_dirs: data_dirs.iter().map(|d| d.join("applications")).collect(),
+            found: HashMap::new(),
+        }
+    }
+}
+
+impl Guess for DesktopGuess {
+    /// Guesses from an app's desktop file are cached; apps without one are
+    /// looked up again next time, so an app installed later is guessed.
+    fn guess(&mut self, app_id: &AppId) -> Category {
+        if let Some(category) = categories::known_app(app_id) {
+            return category;
+        }
+        if let Some(category) = self.found.get(app_id) {
+            return *category;
+        }
+        let id = app_id.as_str();
+        if id.is_empty() || id.contains('/') {
+            return Category::Other;
+        }
+        let Some(text) =
+            find_desktop_file(&self.app_dirs, id).and_then(|p| fs::read_to_string(p).ok())
+        else {
+            return Category::Other;
+        };
+        let category = categories::from_desktop_categories(&DesktopEntry::parse(&text).categories);
+        self.found.insert(app_id.clone(), category);
+        category
+    }
 }
 
 /// Icon sizes to try, best first: scalable, then large enough to stay sharp
@@ -195,7 +252,8 @@ mod tests {
     fn parses_only_the_main_group() {
         let entry = DesktopEntry::parse(
             "[Desktop Entry]\nName=Firefox\nIcon = firefox\nNoDisplay=true\n\
-             [Desktop Action new]\nIcon=other\nStartupWMClass=x\n",
+             Categories=Network; WebBrowser;\n\
+             [Desktop Action new]\nIcon=other\nStartupWMClass=x\nCategories=Game;\n",
         );
         assert_eq!(
             entry,
@@ -203,7 +261,42 @@ mod tests {
                 no_display: true,
                 startup_wm_class: None,
                 icon: Some("firefox".into()),
+                categories: vec!["Network".into(), "WebBrowser".into()],
             }
+        );
+    }
+
+    #[test]
+    fn guesses_categories_from_desktop_files() {
+        let tmp = Tmp::new();
+        tmp.write(
+            "system/applications/org.gnome.Ptyxis.desktop",
+            "[Desktop Entry]\nCategories=GNOME;GTK;System;TerminalEmulator;\n",
+        );
+        tmp.write(
+            "user/applications/firefox.desktop",
+            "[Desktop Entry]\nCategories=Network;WebBrowser;\n",
+        );
+        tmp.write(
+            "system/applications/discord.desktop",
+            "[Desktop Entry]\nCategories=Network;InstantMessaging;\n",
+        );
+        let mut guess = DesktopGuess::new(vec![tmp.0.join("user"), tmp.0.join("system")]);
+        let mut g = |id: &str| guess.guess(&AppId::new(id));
+        assert_eq!(g("org.gnome.Ptyxis"), Category::Productive);
+        assert_eq!(g("firefox"), Category::Browsing);
+        assert_eq!(g("discord"), Category::Social, "the known-apps table wins");
+        assert_eq!(g("no-desktop-file"), Category::Other);
+        assert_eq!(g("../escape"), Category::Other);
+
+        tmp.write(
+            "user/applications/no-desktop-file.desktop",
+            "[Desktop Entry]\nCategories=Game;\n",
+        );
+        assert_eq!(
+            guess.guess(&AppId::new("no-desktop-file")),
+            Category::Entertainment,
+            "misses are looked up again"
         );
     }
 

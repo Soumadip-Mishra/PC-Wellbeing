@@ -1,6 +1,7 @@
 // Geometry and grouping for the screen-time ring.
 
 import type { AppRow } from "./api";
+import { categoryColor } from "./categories";
 import { strings } from "../strings";
 
 /** Apps with their own color; the rest fold into Other. */
@@ -10,22 +11,22 @@ export interface Segment {
   key: string;
   label: string;
   ms: number;
-  /** A CSS color, one of the validated series tokens. */
+  /** A CSS color, one of the validated category tokens. */
   color: string;
 }
 
 /**
- * The ring's segments: the top apps in fixed color order, then Other for
- * everything else, including System and Unknown app time. Segments sum to
- * `totalMs`.
+ * The ring's segments: the top apps, each in its category's color so an
+ * app keeps its color from day to day, then Other for everything else,
+ * including System and Unknown app time. Segments sum to `totalMs`.
  */
 export function ringSegments(rows: AppRow[], totalMs: number): Segment[] {
   const top = rows.filter((row) => row.kind === "app" && row.ms > 0).slice(0, RING_APPS);
-  const segments: Segment[] = top.map((row, i) => ({
+  const segments: Segment[] = top.map((row) => ({
     key: row.appId,
     label: row.name,
     ms: row.ms,
-    color: `var(--series-${i + 1})`,
+    color: categoryColor(row.category),
   }));
   const rest = totalMs - top.reduce((sum, row) => sum + row.ms, 0);
   if (rest > 0) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addDays, changeText, dayLabel, formatDuration } from "./format";
+import { addDays, changeText, dayLabel, formatDuration, hourLabel, hourRange, weekLabel } from "./format";
 
 const MIN = 60_000;
 
@@ -15,13 +15,13 @@ describe("formatDuration", () => {
 
 describe("changeText", () => {
   it("compares against the right reference", () => {
-    expect(changeText(82 * MIN, 100 * MIN, true)).toBe("18% less than this time yesterday");
-    expect(changeText(112 * MIN, 100 * MIN, false)).toBe("12% more than the day before");
-    expect(changeText(100 * MIN, 100 * MIN, true)).toBe("Same as this time yesterday");
+    expect(changeText(82 * MIN, 100 * MIN, "this time yesterday")).toBe("18% less than this time yesterday");
+    expect(changeText(112 * MIN, 100 * MIN, "the day before")).toBe("12% more than the day before");
+    expect(changeText(100 * MIN, 100 * MIN, "this point last week")).toBe("Same as this point last week");
   });
 
   it("is empty with nothing to compare", () => {
-    expect(changeText(10 * MIN, 0, true)).toBeNull();
+    expect(changeText(10 * MIN, 0, "the day before")).toBeNull();
   });
 });
 
@@ -36,5 +36,22 @@ describe("dates", () => {
     expect(dayLabel("2026-11-26", "2026-11-26")).toBe("Today");
     expect(dayLabel("2026-11-25", "2026-11-26")).toBe("Yesterday");
     expect(dayLabel("2026-11-24", "2026-11-26")).toBe("Tue 24 Nov");
+  });
+});
+
+describe("weeks and hours", () => {
+  it("names the current and previous week, else the range", () => {
+    expect(weekLabel("2026-11-23", "2026-11-29", "2026-11-26")).toBe("This week");
+    expect(weekLabel("2026-11-16", "2026-11-22", "2026-11-26")).toBe("Last week");
+    expect(weekLabel("2026-11-09", "2026-11-15", "2026-11-26")).toBe("9-15 Nov");
+    expect(weekLabel("2026-11-30", "2026-12-06", "2027-01-20")).toBe("30 Nov - 6 Dec");
+  });
+
+  it("labels clock hours", () => {
+    expect(hourLabel(0)).toBe("12 AM");
+    expect(hourLabel(4)).toBe("4 AM");
+    expect(hourLabel(12)).toBe("12 PM");
+    expect(hourLabel(23)).toBe("11 PM");
+    expect(hourRange(23)).toBe("11 PM - 12 AM");
   });
 });

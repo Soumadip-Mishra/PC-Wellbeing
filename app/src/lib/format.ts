@@ -18,12 +18,11 @@ export function formatDuration(ms: number): string {
 }
 
 /**
- * The change line under the day's total, or null when there is nothing to
- * compare against.
+ * The change line under a total, such as "18% less than the day before", or
+ * null when there is nothing to compare against.
  */
-export function changeText(totalMs: number, comparisonMs: number, isToday: boolean): string | null {
+export function changeText(totalMs: number, comparisonMs: number, than: string): string | null {
   if (comparisonMs <= 0) return null;
-  const than = isToday ? strings.change.thanTodaySoFar : strings.change.thanDayBefore;
   const pct = Math.round(((totalMs - comparisonMs) / comparisonMs) * 100);
   if (pct === 0) return strings.change.same(than);
   return pct > 0 ? strings.change.more(pct, than) : strings.change.less(-pct, than);
@@ -53,4 +52,43 @@ export function dayLabel(iso: string, today: string): string {
   if (iso === today) return strings.date.today;
   if (iso === addDays(today, -1)) return strings.date.yesterday;
   return dayFormat.format(parseDate(iso)).replace(",", "");
+}
+
+const weekdayFormat = new Intl.DateTimeFormat("en-GB", { weekday: "short", timeZone: "UTC" });
+const longWeekdayFormat = new Intl.DateTimeFormat("en-GB", { weekday: "long", timeZone: "UTC" });
+const dayMonthFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+
+/** "Mon". */
+export function weekdayShort(iso: string): string {
+  return weekdayFormat.format(parseDate(iso));
+}
+
+/** "Monday". */
+export function weekdayLong(iso: string): string {
+  return longWeekdayFormat.format(parseDate(iso));
+}
+
+/**
+ * "This week", "Last week", or the range such as "16-22 Nov" or
+ * "30 Nov - 6 Dec" for a week running from `first` to `last`.
+ */
+export function weekLabel(first: string, last: string, today: string): string {
+  if (first <= today && today <= last) return strings.week.thisWeek;
+  if (last < today && addDays(last, 7) >= today) return strings.week.lastWeek;
+  const a = parseDate(first);
+  const b = parseDate(last);
+  if (a.getUTCMonth() === b.getUTCMonth()) return `${a.getUTCDate()}-${dayMonthFormat.format(b)}`;
+  return `${dayMonthFormat.format(a)} - ${dayMonthFormat.format(b)}`;
+}
+
+/** "4 AM", "12 PM", "12 AM" for midnight. */
+export function hourLabel(hour: number): string {
+  const h = ((hour % 24) + 24) % 24;
+  const twelve = h % 12 === 0 ? 12 : h % 12;
+  return h < 12 ? strings.hours.am(twelve) : strings.hours.pm(twelve);
+}
+
+/** "8 PM - 9 PM". */
+export function hourRange(hour: number): string {
+  return strings.hours.range(hourLabel(hour), hourLabel(hour + 1));
 }

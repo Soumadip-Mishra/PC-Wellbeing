@@ -7,6 +7,7 @@
 
 pub mod background;
 pub mod calendar;
+pub mod categories;
 pub mod lock;
 pub mod model;
 pub mod paths;

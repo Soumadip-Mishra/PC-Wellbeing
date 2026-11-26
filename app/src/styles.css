@@ -1,10 +1,19 @@
 @import "tailwindcss";
 
 /*
- * Theme tokens. Light and dark follow the system. The four series colors and
- * their order were checked with a palette validator for color-vision
- * deficiency separation and contrast against the card surface in each mode;
- * keep the order if you change a value.
+ * Theme tokens. Light and dark follow the system.
+ *
+ * Every chart color was checked with a palette validator (OKLab, Machado
+ * 2009 color-vision simulation) against the card surface in each mode:
+ * - Category colors, in Productive to Utilities order (the order the Week
+ *   bars stack in): every neighbor pair clears the color-blind target
+ *   (worst 9.2 light, 9.1 dark) and the normal-vision floor (15.6, 15.2),
+ *   and each clears 3:1 contrast. Two categories that are not neighbors can
+ *   be closer, so a category color always comes with its name, a legend or
+ *   a 2px gap. Other is the neutral gray.
+ * - --series-1 and --series-3 are the foreground and background pair on
+ *   App detail (color-blind separation 21.5 light, 19.3 dark).
+ * Keep the order if you change a value, and re-run the check.
  */
 :root {
   color-scheme: light;
@@ -21,6 +30,14 @@
   --series-3: #40639c;
   --series-4: #b278ac;
   --series-other: #a39d93;
+  --cat-productive: #369065;
+  --cat-communication: #5c8fdb;
+  --cat-social: #cb709f;
+  --cat-entertainment: #b44d31;
+  --cat-browsing: #625ca0;
+  --cat-utilities: #9e9319;
+  --cat-other: var(--series-other);
+  --grid: #ece7df;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -39,6 +56,13 @@
     --series-3: #4b6fa9;
     --series-4: #c287bc;
     --series-other: #69707a;
+    --cat-productive: #3b9067;
+    --cat-communication: #4172bc;
+    --cat-social: #d175a5;
+    --cat-entertainment: #c25234;
+    --cat-browsing: #8e8ad4;
+    --cat-utilities: #a69a00;
+    --grid: #2c333b;
   }
 }
 
@@ -89,6 +113,12 @@ body {
     stroke-dasharray 600ms cubic-bezier(0.22, 1, 0.36, 1),
     stroke-dashoffset 600ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 150ms ease-out;
+}
+
+/* Recharts draws its own focus ring on the chart wrapper; ours is enough. */
+.recharts-wrapper:focus,
+.recharts-surface:focus {
+  outline: none;
 }
 
 .bar-fill {

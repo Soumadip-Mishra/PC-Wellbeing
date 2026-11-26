@@ -11,6 +11,7 @@ mod tray;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use pcw_core::categories::{self, Guess};
 use pcw_core::storage::Storage;
 use tauri::{AppHandle, Manager, RunEvent, Runtime, WindowEvent};
 
@@ -18,9 +19,12 @@ use crate::tracking::TrackerHandle;
 
 const MAIN_WINDOW: &str = "main";
 
-/// The UI's read connection. The tracker thread writes through its own.
+/// The UI's connection, used for reports and the user's own edits such as
+/// categories. The tracker thread writes spans through its own.
 pub struct AppState {
     db: Mutex<Storage>,
+    /// Guesses categories for apps the user has not categorized.
+    guess: Mutex<Box<dyn Guess + Send>>,
 }
 
 /// Locks a mutex, recovering the data if a panicking thread poisoned it.
@@ -48,7 +52,10 @@ fn main() {
             let db_path = pcw_core::paths::default_db_path()?;
             let mut db = Storage::open(&db_path)?;
             db.calendar_or_default()?;
-            app.manage(AppState { db: Mutex::new(db) });
+            app.manage(AppState {
+                db: Mutex::new(db),
+                guess: Mutex::new(categories::system_guesser()),
+            });
             app.manage(icons::Icons::new());
             app.manage(TrackerHandle::spawn(db_path)?);
             tray::create(app.handle())?;
@@ -63,6 +70,11 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::day_report,
+            commands::app_detail,
+            commands::week_report,
+            commands::categories_report,
+            commands::set_app_category,
+            commands::set_app_excluded,
             commands::tracker_status
         ])
         .build(tauri::generate_context!())

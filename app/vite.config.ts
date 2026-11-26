@@ -19,6 +19,9 @@ export default defineConfig({
     watch: { ignored: ["**/src-tauri/**"] },
   },
   envPrefix: ["VITE_", "TAURI_ENV_*"],
+  // The bundle loads from disk inside the app, never over a network, so one
+  // chunk of about 700 kB (mostly Recharts) costs nothing worth splitting.
+  build: { chunkSizeWarningLimit: 1000 },
   test: {
     environment: "node",
     include: ["src/**/*.test.ts"],

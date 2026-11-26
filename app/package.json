@@ -15,7 +15,8 @@
     "@radix-ui/react-tabs": "1.2.1",
     "@tauri-apps/api": "2.12.5",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "recharts": "3.11.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "4.3.5",

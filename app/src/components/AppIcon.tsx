@@ -6,16 +6,17 @@ interface Props {
   appId: string;
   name: string;
   kind: AppKind;
+  large?: boolean;
 }
 
 /**
  * The app's installed icon, or its first letter on a soft tile when it has
  * none. System and Unknown app get symbols instead.
  */
-export function AppIcon({ appId, name, kind }: Props) {
+export function AppIcon({ appId, name, kind, large = false }: Props) {
   const [failed, setFailed] = useState(false);
-  const tile =
-    "flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-track text-muted";
+  const size = large ? "size-14 rounded-2xl" : "size-9 rounded-[10px]";
+  const tile = `flex ${size} shrink-0 items-center justify-center bg-track text-muted`;
 
   if (kind === "system") {
     return (
@@ -33,7 +34,7 @@ export function AppIcon({ appId, name, kind }: Props) {
   }
   if (failed) {
     return (
-      <span className={`${tile} text-base font-semibold`} aria-hidden="true">
+      <span className={`${tile} ${large ? "text-2xl" : "text-base"} font-semibold`} aria-hidden="true">
         {name.trim().charAt(0).toUpperCase() || "?"}
       </span>
     );
@@ -42,7 +43,7 @@ export function AppIcon({ appId, name, kind }: Props) {
     <img
       src={iconUrl(appId)}
       alt=""
-      className="size-9 shrink-0 object-contain"
+      className={`${large ? "size-14" : "size-9"} shrink-0 object-contain`}
       draggable={false}
       onError={() => setFailed(true)}
     />

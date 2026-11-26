@@ -12,6 +12,7 @@ use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::calendar::{Calendar, CalendarConfig, CalendarError, weekday_from_offset};
+use crate::categories::Category;
 use crate::model::{AppId, AppUsage, BackgroundUsage, EventKind, Reason, Span};
 use crate::sessionizer::{SpanKey, SpanOp};
 
@@ -135,34 +136,19 @@ impl Storage {
              WHERE end_ts > ?1 AND start_ts < ?2
              ORDER BY start_ts, id",
         )?;
-        let rows = stmt.query_map(params![ms(start), ms(end)], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, Option<String>>(4)?,
-                row.get::<_, Option<String>>(5)?,
-            ))
-        })?;
-        rows.map(|row| {
-            let (start, end, app_id, kind, reason, title) = row?;
-            Ok(Span {
-                start: from_ms(start)?,
-                end: from_ms(end)?,
-                app_id: AppId::new(app_id),
-                kind: EventKind::parse(&kind)
-                    .ok_or_else(|| StorageError::Corrupt(format!("event kind {kind:?}")))?,
-                reason: reason
-                    .map(|r| {
-                        Reason::parse(&r)
-                            .ok_or_else(|| StorageError::Corrupt(format!("reason {r:?}")))
-                    })
-                    .transpose()?,
-                title,
-            })
-        })
-        .collect()
+        let rows = stmt.query_map(params![ms(start), ms(end)], span_row)?;
+        rows.map(|row| row?.try_into()).collect()
+    }
+
+    /// One app's spans overlapping `[start, end)`, unclipped, oldest first.
+    pub fn spans_of(&self, app_id: &AppId, start: Timestamp, end: Timestamp) -> Result<Vec<Span>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT start_ts, end_ts, app_id, kind, reason, title FROM events
+             WHERE end_ts > ?1 AND start_ts < ?2 AND app_id = ?3
+             ORDER BY start_ts, id",
+        )?;
+        let rows = stmt.query_map(params![ms(start), ms(end), app_id.as_str()], span_row)?;
+        rows.map(|row| row?.try_into()).collect()
     }
 
     /// Foreground time per app inside `[start, end)`, largest first.
@@ -340,6 +326,64 @@ impl Storage {
         Ok(())
     }
 
+    /// Whether the user chose not to track `app_id`.
+    pub fn is_excluded(&self, app_id: &AppId) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT excluded FROM app_meta WHERE app_id = ?1",
+                [app_id.as_str()],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// Sets the category the user chose for an app, or with `None` returns
+    /// it to the automatic guess.
+    pub fn set_app_category(&self, app_id: &AppId, category: Option<Category>) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO app_meta (app_id, category) VALUES (?1, ?2)
+             ON CONFLICT (app_id) DO UPDATE SET category = excluded.category",
+            params![app_id.as_str(), category.map(Category::as_str)],
+        )?;
+        Ok(())
+    }
+
+    /// Every category the user chose. Unknown stored keys are skipped, so a
+    /// database from a newer version with more categories still opens.
+    pub fn category_overrides(&self) -> Result<HashMap<AppId, Category>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT app_id, category FROM app_meta WHERE category IS NOT NULL")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut overrides = HashMap::new();
+        for row in rows {
+            let (app_id, key) = row?;
+            if let Some(category) = Category::parse(&key) {
+                overrides.insert(AppId::new(app_id), category);
+            }
+        }
+        Ok(overrides)
+    }
+
+    /// Apps worth listing on the Categories screen: every app with a name or
+    /// a category on record, plus apps with usage ending after `since`,
+    /// sorted by ID. Excluded apps are included; they keep their history.
+    pub fn known_apps(&self, since: Timestamp) -> Result<Vec<AppId>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT app_id FROM app_meta
+             WHERE display_name IS NOT NULL OR category IS NOT NULL
+             UNION
+             SELECT DISTINCT app_id FROM events WHERE end_ts > ?1
+             ORDER BY app_id",
+        )?;
+        let rows = stmt.query_map([ms(since)], |row| Ok(AppId::new(row.get::<_, String>(0)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Apps the user chose not to track.
     pub fn excluded_apps(&self) -> Result<HashSet<AppId>> {
         let mut stmt = self
@@ -381,6 +425,40 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         tx.commit()?;
     }
     Ok(())
+}
+
+/// A stored row before its values are checked.
+type RawSpan = (i64, i64, String, String, Option<String>, Option<String>);
+
+fn span_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawSpan> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+    ))
+}
+
+impl TryFrom<RawSpan> for Span {
+    type Error = StorageError;
+
+    fn try_from((start, end, app_id, kind, reason, title): RawSpan) -> Result<Self> {
+        Ok(Span {
+            start: from_ms(start)?,
+            end: from_ms(end)?,
+            app_id: AppId::new(app_id),
+            kind: EventKind::parse(&kind)
+                .ok_or_else(|| StorageError::Corrupt(format!("event kind {kind:?}")))?,
+            reason: reason
+                .map(|r| {
+                    Reason::parse(&r).ok_or_else(|| StorageError::Corrupt(format!("reason {r:?}")))
+                })
+                .transpose()?,
+            title,
+        })
+    }
 }
 
 fn insert_span(tx: &Transaction<'_>, span: &Span) -> Result<i64> {
@@ -730,6 +808,79 @@ mod tests {
         assert_eq!(
             db.excluded_apps().unwrap(),
             [AppId::new("never-seen")].into()
+        );
+    }
+
+    #[test]
+    fn categories_and_exclusion_are_stored_per_app() {
+        let db = Storage::open_in_memory().unwrap();
+        let code = AppId::new("code");
+        assert!(!db.is_excluded(&code).unwrap());
+        db.remember_app_name(&code, "Code").unwrap();
+        db.set_app_category(&code, Some(Category::Productive))
+            .unwrap();
+        db.set_app_category(&AppId::new("new"), Some(Category::Social))
+            .unwrap();
+        db.set_excluded(&code, true).unwrap();
+        assert!(db.is_excluded(&code).unwrap());
+        assert_eq!(
+            db.category_overrides().unwrap(),
+            [
+                (code.clone(), Category::Productive),
+                (AppId::new("new"), Category::Social)
+            ]
+            .into()
+        );
+        assert_eq!(db.app_name(&code).unwrap().as_deref(), Some("Code"));
+
+        db.set_app_category(&code, None).unwrap();
+        db.conn
+            .execute(
+                "UPDATE app_meta SET category = 'future' WHERE app_id = 'new'",
+                [],
+            )
+            .unwrap();
+        assert!(db.category_overrides().unwrap().is_empty());
+        assert!(
+            db.is_excluded(&code).unwrap(),
+            "clearing the category keeps the flag"
+        );
+    }
+
+    #[test]
+    fn known_apps_include_named_and_recently_used_apps() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let t0 = kolkata(2026, 11, 25, 10, 0);
+        db.remember_app_name(&AppId::new("named"), "Named").unwrap();
+        db.set_excluded(&AppId::new("flag-only"), true).unwrap();
+        let ops: Vec<SpanOp> = [("old", t0 - mins(600)), ("music", t0)]
+            .into_iter()
+            .enumerate()
+            .flat_map(|(i, (app, start))| {
+                let key = SpanKey(i as u64);
+                [
+                    SpanOp::Open {
+                        key,
+                        span: Span {
+                            start,
+                            end: start,
+                            app_id: AppId::new(app),
+                            kind: EventKind::Background,
+                            reason: Some(Reason::Audio),
+                            title: None,
+                        },
+                    },
+                    SpanOp::Close {
+                        key,
+                        end: start + mins(5),
+                    },
+                ]
+            })
+            .collect();
+        db.apply(&ops).unwrap();
+        assert_eq!(
+            db.known_apps(t0 - mins(60)).unwrap(),
+            [AppId::new("music"), AppId::new("named")]
         );
     }
 
