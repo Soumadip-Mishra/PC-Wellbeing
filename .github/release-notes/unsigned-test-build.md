@@ -2,6 +2,12 @@ This is an **unsigned test build** for testers.
 It is not a public release, and your operating system will warn you before running it.
 If you are testing, please follow the checklist for your system and report what you find: [Windows](https://github.com/Soumadip-Mishra/PC-Wellbeing/blob/main/docs/testing-windows.md) or [macOS](https://github.com/Soumadip-Mishra/PC-Wellbeing/blob/main/docs/testing-macos.md).
 
+The short steps are below.
+The [installation guide](https://github.com/Soumadip-Mishra/PC-Wellbeing/blob/main/docs/install.md) has the details: which file to pick, first-run permissions, updating, uninstalling, and troubleshooting.
+
+Only the installer for your system is needed: `-setup.exe` on Windows, `.dmg` on macOS, `.deb` or `.AppImage` on Linux.
+The `.app.tar.gz` files are not needed to install.
+
 ## Install on Windows 10 or 11
 
 1. Download the file ending in `-setup.exe`.
@@ -22,6 +28,8 @@ If you are testing, please follow the checklist for your system and report what 
 
 - Debian and Ubuntu: download the `.deb` and run `sudo apt install ./<file>.deb`.
 - Other distributions: download the `.AppImage`, run `chmod +x <file>.AppImage`, then start it.
+  It adds itself to the app menu, and after you move it, starting it again from its new place updates the menu entry.
+  Turn **Start at login** on again after moving it.
 
 Tracking on Linux needs GNOME 46 to 50 on Wayland.
 
