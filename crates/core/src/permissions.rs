@@ -14,6 +14,9 @@ pub enum PermissionId {
     ShellExtension,
     /// Starting at login, so tracking covers the whole day.
     Autostart,
+    /// Showing break reminders as desktop notifications (Windows, where the
+    /// user can turn them off per app).
+    Notifications,
 }
 
 impl PermissionId {
@@ -21,6 +24,7 @@ impl PermissionId {
         match self {
             Self::ShellExtension => "shellExtension",
             Self::Autostart => "autostart",
+            Self::Notifications => "notifications",
         }
     }
 
@@ -28,6 +32,7 @@ impl PermissionId {
         match s {
             "shellExtension" => Some(Self::ShellExtension),
             "autostart" => Some(Self::Autostart),
+            "notifications" => Some(Self::Notifications),
             _ => None,
         }
     }
@@ -114,7 +119,16 @@ pub fn system_permissions(context: &Context) -> Vec<Box<dyn Permission>> {
     ]
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+pub fn system_permissions(context: &Context) -> Vec<Box<dyn Permission>> {
+    use crate::platform::windows_session::{Autostart, Notifications};
+    vec![
+        Box::new(Notifications),
+        Box::new(Autostart::new(context.executable.clone())),
+    ]
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn system_permissions(_context: &Context) -> Vec<Box<dyn Permission>> {
     Vec::new()
 }

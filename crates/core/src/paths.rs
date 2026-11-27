@@ -4,20 +4,45 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// The per-user data folder, `$XDG_DATA_HOME/pc-wellbeing` (by default
-/// `~/.local/share/pc-wellbeing`), created with mode 0700 if missing.
+/// The per-user data folder, created if missing: on Windows
+/// `%LOCALAPPDATA%\pc-wellbeing`, elsewhere `$XDG_DATA_HOME/pc-wellbeing`
+/// (by default `~/.local/share/pc-wellbeing`) with mode 0700.
+///
+/// The Windows folder is not the one Tauri names after the app identifier,
+/// so the uninstaller's "delete app data" option leaves the history alone.
 pub fn data_dir() -> io::Result<PathBuf> {
-    let dir = data_home()?.join("pc-wellbeing");
+    let dir = data_root()?.join("pc-wellbeing");
     create_private_dir(&dir)?;
     Ok(dir)
 }
 
+#[cfg(not(windows))]
+fn data_root() -> io::Result<PathBuf> {
+    data_home()
+}
+
+/// `%LOCALAPPDATA%`, which only the user can read by default. Local rather
+/// than roaming, since the history describes this computer.
+#[cfg(windows)]
+fn data_root() -> io::Result<PathBuf> {
+    absolute_env("LOCALAPPDATA")
+        .or_else(|| absolute_env("USERPROFILE").map(|home| home.join("AppData").join("Local")))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "neither LOCALAPPDATA nor USERPROFILE is set",
+            )
+        })
+}
+
 /// `$XDG_DATA_HOME`, by default `~/.local/share`.
+#[cfg(not(windows))]
 pub fn data_home() -> io::Result<PathBuf> {
     xdg_dir("XDG_DATA_HOME", ".local/share")
 }
 
 /// `$XDG_CONFIG_HOME`, by default `~/.config`.
+#[cfg(not(windows))]
 pub fn config_home() -> io::Result<PathBuf> {
     xdg_dir("XDG_CONFIG_HOME", ".config")
 }
@@ -29,13 +54,18 @@ pub fn log_dir() -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// `$var` when set to an absolute path, as the XDG spec asks, otherwise
-/// `$HOME/default`.
-fn xdg_dir(var: &str, default: &str) -> io::Result<PathBuf> {
-    if let Some(dir) = std::env::var_os(var)
+/// The environment variable `var` when it holds an absolute path.
+fn absolute_env(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var)
         .map(PathBuf::from)
         .filter(|d| d.is_absolute())
-    {
+}
+
+/// `$var` when set to an absolute path, as the XDG spec asks, otherwise
+/// `$HOME/default`.
+#[cfg(not(windows))]
+fn xdg_dir(var: &str, default: &str) -> io::Result<PathBuf> {
+    if let Some(dir) = absolute_env(var) {
         return Ok(dir);
     }
     let home = std::env::var_os("HOME")

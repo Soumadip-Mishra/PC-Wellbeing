@@ -18,6 +18,20 @@ pub mod linux_desktop;
 pub mod linux_proc;
 #[cfg(target_os = "linux")]
 pub mod linux_session;
+#[cfg(any(windows, test))]
+pub mod png;
+#[cfg(windows)]
+pub mod windows;
+#[cfg(any(windows, test))]
+pub mod windows_apps;
+#[cfg(windows)]
+pub mod windows_audio;
+#[cfg(windows)]
+pub mod windows_background;
+#[cfg(windows)]
+pub mod windows_icons;
+#[cfg(windows)]
+pub mod windows_session;
 
 use std::collections::{BTreeSet, HashSet};
 use std::time::Duration;
@@ -25,6 +39,10 @@ use std::time::Duration;
 use crate::background::Activity;
 use crate::model::{AppId, Focus};
 use crate::sessionizer::Observed;
+
+/// Whether this OS has a tracker yet. Where it has none, the app runs and
+/// shows past data but records nothing.
+pub const SUPPORTED: bool = cfg!(any(target_os = "linux", windows));
 
 /// A platform source failed, for example a D-Bus service is missing.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -148,6 +166,39 @@ pub trait BackgroundSource {
     /// Tells the source which process owns the focused window, so apps that
     /// run outside an app scope of their own can still be attributed.
     fn window_focused(&mut self, window: &Window);
+}
+
+/// The stand-in platform for an OS without a tracker. It has no values, so
+/// it can never be constructed and [`crate::tracker::start_system`] always
+/// fails there.
+#[derive(Debug)]
+pub enum Unsupported {}
+
+impl Platform for Unsupported {
+    fn focused_window(&mut self) -> Result<Option<Window>, PlatformError> {
+        match *self {}
+    }
+    fn idle_time(&mut self) -> Result<Duration, PlatformError> {
+        match *self {}
+    }
+    fn locked(&mut self) -> Result<bool, PlatformError> {
+        match *self {}
+    }
+    fn keeps_awake(&mut self, _window: &Window) -> Result<bool, PlatformError> {
+        match *self {}
+    }
+}
+
+impl BackgroundSource for Unsupported {
+    fn sample(&mut self) -> BackgroundReading {
+        match *self {}
+    }
+    fn playing(&mut self) -> Result<BTreeSet<AppId>, PlatformError> {
+        match *self {}
+    }
+    fn window_focused(&mut self, _window: &Window) {
+        match *self {}
+    }
 }
 
 /// Reads every source once.

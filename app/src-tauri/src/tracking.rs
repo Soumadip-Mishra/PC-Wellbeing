@@ -27,10 +27,8 @@ use crate::lock;
 use crate::logging::{log_error, log_warn};
 
 /// How often to try again for the lock while another tracker holds it.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const LOCK_RETRY: Duration = Duration::from_secs(10);
 /// How long to wait before restarting after tracking failed.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const RESTART_DELAY: Duration = Duration::from_secs(30);
 /// How long Delete all data may take before the UI gives up waiting.
 const DELETE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -48,7 +46,6 @@ pub enum TrackerStatus {
         message: String,
     },
     /// This OS has no tracker yet.
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Unsupported,
 }
 
@@ -270,7 +267,6 @@ fn wait(messages: &Receiver<Message>, timeout: Duration) -> Wait {
 
 /// Waits up to `timeout` while not tracking, still answering Delete all
 /// data. Returns `true` when asked to stop.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn idle_wait(db_path: &Path, messages: &Receiver<Message>, timeout: Duration) -> bool {
     let deadline = std::time::Instant::now() + timeout;
     loop {
@@ -323,10 +319,15 @@ fn describe(error: &dyn Error) -> String {
     message
 }
 
-#[cfg(target_os = "linux")]
 fn supervise(db_path: &Path, shared: &Shared, messages: &Receiver<Message>) {
+    if !pcw_core::platform::SUPPORTED {
+        shared.set_status(TrackerStatus::Unsupported);
+        crate::logging::log_info!("Tracking is not available on this OS yet.");
+        while !idle_wait(db_path, messages, Duration::from_secs(3600)) {}
+        return;
+    }
     loop {
-        match linux::run(db_path, shared, messages) {
+        match session::run(db_path, shared, messages) {
             Ok(()) => return,
             Err(e) => {
                 let message = describe(e.as_ref());
@@ -340,8 +341,8 @@ fn supervise(db_path: &Path, shared: &Shared, messages: &Receiver<Message>) {
     }
 }
 
-#[cfg(target_os = "linux")]
-mod linux {
+/// One tracking session, from taking the lock until it stops or fails.
+mod session {
     use std::collections::HashMap;
     use std::error::Error;
     use std::path::Path;
@@ -384,7 +385,7 @@ mod linux {
         let mut db = Storage::open(db_path)?;
         let mut settings = Settings::load(&db)?;
         let (mut tracker, background_error) =
-            tracker::start_gnome(settings.tracker.clone(), false)?;
+            tracker::start_system(settings.tracker.clone(), false)?;
         if let Some(e) = background_error {
             log_warn!("Background time unavailable, recording foreground only: {e}");
         }
@@ -579,13 +580,6 @@ mod linux {
             _ => None,
         }
     }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn supervise(db_path: &Path, shared: &Shared, messages: &Receiver<Message>) {
-    shared.set_status(TrackerStatus::Unsupported);
-    crate::logging::log_info!("Tracking is not available on this OS yet.");
-    while !idle_wait(db_path, messages, Duration::from_secs(3600)) {}
 }
 
 #[cfg(test)]

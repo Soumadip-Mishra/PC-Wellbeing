@@ -135,7 +135,7 @@ export const strings = {
       "Another PC Wellbeing tracker, such as pcw-cli, is recording right now. This app takes over when it stops.",
     failed: (message: string) =>
       `Tracking stopped because of an error and restarts in 30 seconds. ${message}`,
-    unsupported: "Tracking is not available on this system yet. Linux with GNOME comes first.",
+    unsupported: "Tracking is not available on this system yet. It works on Linux with GNOME and on Windows so far.",
   },
 
   loadError: (message: string) => `Could not load this day: ${message}`,
@@ -157,7 +157,7 @@ export const strings = {
     paused: (time: string) => `Tracking is paused until ${time}. Nothing is recorded until then.`,
     resume: "Resume now",
     focusMissing:
-      "PC Wellbeing can't see which app is in focus, so screen time is recorded as Unknown app. The GNOME extension needs to be turned on.",
+      "PC Wellbeing can't see which app is in focus, so screen time is recorded as Unknown app. Check the permissions to fix it.",
     fix: "Open Permissions",
     actionError: (message: string) => `That didn't work: ${message}`,
   },
@@ -193,7 +193,7 @@ export const strings = {
     calendarNote: "Changes apply from the start of next week, so past days and weeks stay as they are.",
     pending: (date: string) => `Your change applies from ${date}.`,
     permissions: "Permissions",
-    permissionsIntro: "Checked again every 5 minutes, since a GNOME update can turn extensions off.",
+    permissionsIntro: "Checked again every 5 minutes, since system updates and settings can change them.",
     data: "Your data",
     dataIntro: "Everything stays on this computer. PC Wellbeing makes no network connections.",
     retention: "Keep history for",
@@ -233,6 +233,10 @@ export const strings = {
     autostart: {
       title: "Start at login",
       reason: "Starts PC Wellbeing in the tray when you log in, so the whole day is tracked.",
+    },
+    notifications: {
+      title: "Notifications",
+      reason: "Lets break reminders pop up as notifications. Grant opens Windows Settings, where PC Wellbeing's notifications can be turned on.",
     },
     status: { granted: "Granted", missing: "Missing", needsRelogin: "Needs re-login" },
     grant: "Grant",

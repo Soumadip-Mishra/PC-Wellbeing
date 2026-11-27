@@ -135,7 +135,7 @@ export interface Live {
   tracker: TrackerStatus;
   /** UTC milliseconds while tracking is paused. */
   pausedUntil: number | null;
-  /** The GNOME extension does not answer, so apps show as Unknown app. */
+  /** The focus source (the GNOME extension on Linux) fails, so apps show as Unknown app. */
   focusMissing: boolean;
   breaks: BreakView;
   current: CurrentApp | null;
@@ -176,7 +176,7 @@ export interface Zone {
   label: string;
 }
 
-export type PermissionId = "shellExtension" | "autostart";
+export type PermissionId = "shellExtension" | "autostart" | "notifications";
 export type PermissionStatus = "granted" | "missing" | "needsRelogin";
 
 export interface Permission {

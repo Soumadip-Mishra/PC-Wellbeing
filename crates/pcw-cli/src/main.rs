@@ -26,7 +26,8 @@ Commands:
   cpu-report <file>  Summarize a CPU log written by track --cpu-log
 
 Options:
-  --db <path>          Database file (default: $XDG_DATA_HOME/pc-wellbeing/pcw.db)
+  --db <path>          Database file (default: pcw.db in the data folder:
+                       $XDG_DATA_HOME/pc-wellbeing, or %LOCALAPPDATA%\\pc-wellbeing on Windows)
   --date <YYYY-MM-DD>  Day for today and spans (default: the current day)
   --titles             Record window titles while tracking (off by default)
   --cpu-log <file>     While tracking, append every app's CPU use to a CSV file,
@@ -157,18 +158,19 @@ fn ensure_calendar(db: &mut Storage) -> Result<Calendar> {
     Ok(calendar)
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 struct TrackOptions {
     record_titles: bool,
     db_path: PathBuf,
     cpu_log: Option<PathBuf>,
 }
 
-#[cfg(target_os = "linux")]
 fn track(db: &mut Storage, calendar: &Calendar, options: &TrackOptions) -> Result<()> {
     use pcw_core::lock::TrackerLock;
     use pcw_core::tracker::{self, Event, POLL_INTERVAL, TrackerSettings};
 
+    if !pcw_core::platform::SUPPORTED {
+        bail!("tracking is not available on this OS yet");
+    }
     let Some(_lock) = TrackerLock::try_acquire(&options.db_path)
         .with_context(|| format!("locking {}", options.db_path.display()))?
     else {
@@ -179,8 +181,9 @@ fn track(db: &mut Storage, calendar: &Calendar, options: &TrackOptions) -> Resul
     };
     let mut settings = TrackerSettings::load(db)?;
     settings.record_titles |= options.record_titles;
-    let (mut tracker, background_error) = tracker::start_gnome(settings, options.cpu_log.is_some())
-        .context("connecting to the session D-Bus")?;
+    let (mut tracker, background_error) =
+        tracker::start_system(settings, options.cpu_log.is_some())
+            .context("starting the tracker")?;
     if let Some(e) = background_error {
         eprintln!("! Background time unavailable, recording foreground only: {e}");
     }
@@ -258,13 +261,25 @@ fn track(db: &mut Storage, calendar: &Calendar, options: &TrackOptions) -> Resul
     Ok(())
 }
 
+/// What to check when the focused app cannot be read.
 #[cfg(target_os = "linux")]
+fn focus_hint() -> String {
+    format!(
+        "Is the {} extension enabled? ",
+        pcw_core::platform::gnome::EXTENSION_UUID
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+fn focus_hint() -> String {
+    String::new()
+}
+
 fn report_health(now: &pcw_core::platform::Health, before: &pcw_core::platform::Health) {
-    use pcw_core::platform::gnome::EXTENSION_UUID;
     if let Some(e) = &now.focus {
         eprintln!(
-            "! Focused app unavailable, counting as Unknown app. Is the {EXTENSION_UUID} \
-             extension enabled? ({e})"
+            "! Focused app unavailable, counting as Unknown app. {}({e})",
+            focus_hint()
         );
     } else if before.focus.is_some() {
         eprintln!("Focused app available again.");
@@ -278,11 +293,6 @@ fn report_health(now: &pcw_core::platform::Health, before: &pcw_core::platform::
             eprintln!("! {source} unavailable: {e}");
         }
     }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn track(_: &mut Storage, _: &Calendar, _: &TrackOptions) -> Result<()> {
-    bail!("tracking is only implemented for GNOME on Linux so far")
 }
 
 /// One line for the tracker's current state, such as
@@ -311,12 +321,10 @@ fn describe_status(status: &Status) -> String {
 
 /// A CSV of every app's CPU use per background sample, kept for a day to
 /// calibrate the background CPU threshold. Locked time is not logged.
-#[cfg(target_os = "linux")]
 struct CpuLog {
     file: std::fs::File,
 }
 
-#[cfg(target_os = "linux")]
 impl CpuLog {
     fn open(path: &Path) -> Result<Self> {
         let mut file = std::fs::OpenOptions::new()

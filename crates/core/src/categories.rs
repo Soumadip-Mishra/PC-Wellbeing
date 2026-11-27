@@ -157,14 +157,127 @@ pub fn from_desktop_categories<S: AsRef<str>>(categories: &[S]) -> Category {
         .map_or(Category::Other, |(_, category)| *category)
 }
 
-/// The guess used where no desktop files exist yet (Windows and macOS until
-/// their built-in tables arrive): the known-apps table, else Other.
+/// Well-known Windows programs by exe file name, ignoring case. Windows apps
+/// carry no category metadata, so this table is the whole guess there.
+const KNOWN_EXES: &[(&str, Category)] = &[
+    // Browsing
+    ("chrome.exe", Category::Browsing),
+    ("msedge.exe", Category::Browsing),
+    ("firefox.exe", Category::Browsing),
+    ("brave.exe", Category::Browsing),
+    ("opera.exe", Category::Browsing),
+    ("vivaldi.exe", Category::Browsing),
+    ("arc.exe", Category::Browsing),
+    ("zen.exe", Category::Browsing),
+    ("librewolf.exe", Category::Browsing),
+    // Communication
+    ("outlook.exe", Category::Communication),
+    ("olk.exe", Category::Communication),
+    ("thunderbird.exe", Category::Communication),
+    ("ms-teams.exe", Category::Communication),
+    ("teams.exe", Category::Communication),
+    ("slack.exe", Category::Communication),
+    ("zoom.exe", Category::Communication),
+    ("skype.exe", Category::Communication),
+    ("whatsapp.exe", Category::Communication),
+    ("whatsapp.root.exe", Category::Communication),
+    ("telegram.exe", Category::Communication),
+    ("signal.exe", Category::Communication),
+    // Social
+    ("discord.exe", Category::Social),
+    // Entertainment
+    ("spotify.exe", Category::Entertainment),
+    ("vlc.exe", Category::Entertainment),
+    ("mpv.exe", Category::Entertainment),
+    ("mpc-hc64.exe", Category::Entertainment),
+    ("netflix.exe", Category::Entertainment),
+    ("steam.exe", Category::Entertainment),
+    ("steamwebhelper.exe", Category::Entertainment),
+    ("epicgameslauncher.exe", Category::Entertainment),
+    ("battle.net.exe", Category::Entertainment),
+    ("microsoft.media.player.exe", Category::Entertainment),
+    ("wmplayer.exe", Category::Entertainment),
+    ("itunes.exe", Category::Entertainment),
+    // Productive
+    ("code.exe", Category::Productive),
+    ("cursor.exe", Category::Productive),
+    ("devenv.exe", Category::Productive),
+    ("idea64.exe", Category::Productive),
+    ("pycharm64.exe", Category::Productive),
+    ("clion64.exe", Category::Productive),
+    ("rustrover64.exe", Category::Productive),
+    ("webstorm64.exe", Category::Productive),
+    ("studio64.exe", Category::Productive),
+    ("sublime_text.exe", Category::Productive),
+    ("notepad++.exe", Category::Productive),
+    ("windowsterminal.exe", Category::Productive),
+    ("wezterm-gui.exe", Category::Productive),
+    ("alacritty.exe", Category::Productive),
+    ("powershell.exe", Category::Productive),
+    ("pwsh.exe", Category::Productive),
+    ("cmd.exe", Category::Productive),
+    ("winword.exe", Category::Productive),
+    ("excel.exe", Category::Productive),
+    ("powerpnt.exe", Category::Productive),
+    ("onenote.exe", Category::Productive),
+    ("msaccess.exe", Category::Productive),
+    ("soffice.bin", Category::Productive),
+    ("soffice.exe", Category::Productive),
+    ("obsidian.exe", Category::Productive),
+    ("notion.exe", Category::Productive),
+    ("figma.exe", Category::Productive),
+    ("photoshop.exe", Category::Productive),
+    ("illustrator.exe", Category::Productive),
+    ("blender.exe", Category::Productive),
+    ("gimp-2.10.exe", Category::Productive),
+    ("inkscape.exe", Category::Productive),
+    ("acrobat.exe", Category::Productive),
+    ("matlab.exe", Category::Productive),
+    // Utilities
+    ("explorer.exe", Category::Utilities),
+    ("notepad.exe", Category::Utilities),
+    ("taskmgr.exe", Category::Utilities),
+    ("systemsettings.exe", Category::Utilities),
+    ("control.exe", Category::Utilities),
+    ("mmc.exe", Category::Utilities),
+    ("regedit.exe", Category::Utilities),
+    ("calculatorapp.exe", Category::Utilities),
+    ("calc.exe", Category::Utilities),
+    ("snippingtool.exe", Category::Utilities),
+    ("7zfm.exe", Category::Utilities),
+    ("winrar.exe", Category::Utilities),
+    ("everything.exe", Category::Utilities),
+    ("powertoys.exe", Category::Utilities),
+];
+
+/// The file name of a Windows app ID, which is the exe path, such as
+/// `chrome.exe` for `C:\Program Files\Google\Chrome\Application\chrome.exe`.
+/// `None` for app IDs that are not exe paths.
+pub fn exe_file_name(app_id: &AppId) -> Option<&str> {
+    let id = app_id.as_str();
+    let name = id.rsplit(['\\', '/']).next()?;
+    (name.len() < id.len()).then_some(name)
+}
+
+/// The category from [`KNOWN_EXES`], if `app_id` is the path of one.
+pub fn known_exe(app_id: &AppId) -> Option<Category> {
+    let name = exe_file_name(app_id)?;
+    KNOWN_EXES
+        .iter()
+        .find(|(known, _)| known.eq_ignore_ascii_case(name))
+        .map(|(_, category)| *category)
+}
+
+/// The guess used where no desktop files exist (Windows, and macOS until
+/// its own table arrives): the known-apps and known-exes tables, else Other.
 #[derive(Debug, Default)]
 pub struct TableGuess;
 
 impl Guess for TableGuess {
     fn guess(&mut self, app_id: &AppId) -> Category {
-        known_app(app_id).unwrap_or(Category::Other)
+        known_app(app_id)
+            .or_else(|| known_exe(app_id))
+            .unwrap_or(Category::Other)
     }
 }
 
@@ -281,6 +394,29 @@ mod tests {
         );
         assert_eq!(guess(""), Other);
         assert_eq!(guess("Network;"), Other);
+    }
+
+    #[test]
+    fn guesses_windows_apps_from_their_exe() {
+        let mut guess = TableGuess;
+        let mut of = |id: &str| guess.guess(&AppId::new(id));
+        use Category::*;
+        assert_eq!(
+            of(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            Browsing
+        );
+        assert_eq!(
+            of(r"C:\Users\me\AppData\Local\Discord\app-1.0.9\Discord.exe"),
+            Social
+        );
+        assert_eq!(
+            of(r"C:\Users\me\AppData\Local\Programs\Microsoft VS Code\Code.exe"),
+            Productive
+        );
+        assert_eq!(of(r"C:\Windows\explorer.exe"), Utilities);
+        assert_eq!(of(r"D:\Games\Unknown\game.exe"), Other);
+        assert_eq!(of("discord"), Social, "the known-apps table still applies");
+        assert_eq!(of("chrome.exe"), Other, "only exe paths match");
     }
 
     #[test]

@@ -4,6 +4,8 @@
 //! with `convertFileSrc(appId, "appicon")`.
 //!
 //! Only icon files found for an app ID are served, never arbitrary paths.
+//! On Windows the app ID is an exe path, and only the icon inside that exe
+//! is served, encoded as PNG.
 
 use std::borrow::Cow;
 use std::sync::Mutex;
@@ -15,14 +17,17 @@ use tauri::{Manager, Runtime, UriSchemeContext};
 pub const SCHEME: &str = "appicon";
 
 /// Icon files are small; anything larger is not an icon.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(target_os = "linux")]
 const MAX_ICON_BYTES: u64 = 2 * 1024 * 1024;
 
-/// Finds icon files, caching the ones it has found.
+/// Finds icons, caching the ones it has found.
 pub struct Icons {
     #[cfg(target_os = "linux")]
     finder: Mutex<pcw_core::platform::linux_desktop::IconFinder>,
-    #[cfg(not(target_os = "linux"))]
+    /// Encoded icons by app ID, including the apps that have none.
+    #[cfg(windows)]
+    cache: Mutex<std::collections::HashMap<AppId, Option<Vec<u8>>>>,
+    #[cfg(not(any(target_os = "linux", windows)))]
     _finder: Mutex<()>,
 }
 
@@ -31,7 +36,9 @@ impl Icons {
         Self {
             #[cfg(target_os = "linux")]
             finder: Mutex::new(pcw_core::platform::linux_desktop::IconFinder::from_env()),
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(windows)]
+            cache: Mutex::new(std::collections::HashMap::new()),
+            #[cfg(not(any(target_os = "linux", windows)))]
             _finder: Mutex::new(()),
         }
     }
@@ -51,7 +58,18 @@ impl Icons {
         Some((std::fs::read(&path).ok()?, content_type))
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    fn load(&self, app_id: &AppId) -> Option<(Vec<u8>, &'static str)> {
+        if let Some(cached) = crate::lock(&self.cache).get(app_id) {
+            return cached.clone().map(|png| (png, "image/png"));
+        }
+        // Read without holding the lock: icon extraction touches the disk.
+        let png = pcw_core::platform::windows_icons::exe_icon_png(app_id.as_str());
+        crate::lock(&self.cache).insert(app_id.clone(), png.clone());
+        png.map(|png| (png, "image/png"))
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
     fn load(&self, _app_id: &AppId) -> Option<(Vec<u8>, &'static str)> {
         None
     }

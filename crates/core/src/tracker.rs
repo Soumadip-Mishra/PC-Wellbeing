@@ -339,28 +339,55 @@ impl<P: Platform, B: BackgroundSource> Tracker<P, B> {
     }
 }
 
-/// The GNOME tracker: focus from the Shell extension, background activity
-/// from cgroups and PipeWire.
+/// The tracker for this OS: on GNOME, focus from the Shell extension and
+/// background activity from cgroups and PipeWire; on Windows, focus from
+/// Win32 and background activity from process times and WASAPI.
 #[cfg(target_os = "linux")]
-pub type GnomeTracker = Tracker<platform::gnome::Gnome, platform::linux::LinuxBackground>;
+pub type SystemTracker = Tracker<platform::gnome::Gnome, platform::linux::LinuxBackground>;
+#[cfg(windows)]
+pub type SystemTracker =
+    Tracker<platform::windows::Windows, platform::windows_background::WindowsBackground>;
+#[cfg(not(any(target_os = "linux", windows)))]
+pub type SystemTracker = Tracker<platform::Unsupported, platform::Unsupported>;
 
-/// Connects to GNOME and starts the background source. Fails only when the
-/// session bus is unreachable; a background source that cannot start is
+/// Starts this OS's tracker. Fails when the focus sources are unreachable
+/// (on GNOME, the session bus) or the OS has no tracker yet (see
+/// [`platform::SUPPORTED`]). A background source that cannot start is
 /// returned as the second value, and the tracker then records foreground
 /// time only.
-#[cfg(target_os = "linux")]
-pub fn start_gnome(
+#[cfg(any(target_os = "linux", windows))]
+pub fn start_system(
     settings: TrackerSettings,
     report_samples: bool,
-) -> Result<(GnomeTracker, Option<platform::PlatformError>), platform::PlatformError> {
-    let gnome = platform::gnome::Gnome::connect()?;
-    let (background, error) = match platform::linux::LinuxBackground::start() {
+) -> Result<(SystemTracker, Option<platform::PlatformError>), platform::PlatformError> {
+    #[cfg(target_os = "linux")]
+    let (focus, background) = (
+        platform::gnome::Gnome::connect()?,
+        platform::linux::LinuxBackground::start(),
+    );
+    #[cfg(windows)]
+    let (focus, background) = (
+        platform::windows::Windows::new(),
+        platform::windows_background::WindowsBackground::start(),
+    );
+
+    let (background, error) = match background {
         Ok(source) => (Some(source), None),
         Err(e) => (None, Some(e)),
     };
     Ok((
-        Tracker::new(gnome, background, settings, report_samples),
+        Tracker::new(focus, background, settings, report_samples),
         error,
+    ))
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+pub fn start_system(
+    _settings: TrackerSettings,
+    _report_samples: bool,
+) -> Result<(SystemTracker, Option<platform::PlatformError>), platform::PlatformError> {
+    Err(platform::PlatformError(
+        "tracking is not available on this OS yet".into(),
     ))
 }
 
