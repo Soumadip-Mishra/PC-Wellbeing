@@ -108,11 +108,19 @@ impl Context {
     /// The running program, or the AppImage it was started from, since an
     /// AppImage's program lives in a temporary mount.
     pub fn current_executable() -> std::io::Result<PathBuf> {
-        if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
-            return Ok(PathBuf::from(appimage));
+        match running_appimage() {
+            Some(appimage) => Ok(appimage),
+            None => std::env::current_exe(),
         }
-        std::env::current_exe()
     }
+}
+
+/// The AppImage the app was started from, which its runtime names in
+/// `APPIMAGE`.
+pub fn running_appimage() -> Option<PathBuf> {
+    std::env::var_os("APPIMAGE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
 /// The command-line flag the login entry starts the app with, so it starts

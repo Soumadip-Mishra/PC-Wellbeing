@@ -431,9 +431,34 @@ fn quote_exec_arg(arg: &str) -> String {
     out
 }
 
-/// Whether an autostart entry is turned on: GNOME skips entries that are
-/// hidden or have `X-GNOME-Autostart-enabled=false`.
-fn entry_enabled(contents: &str) -> bool {
+/// Escapes a string value of a desktop entry.
+fn escape_string(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('\n', "\\n")
+}
+
+/// Undoes the escaping of a string value of a desktop entry.
+fn unescape_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('s') => out.push(' '),
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// The raw value of `key` in the `[Desktop Entry]` group.
+fn main_group_value<'a>(contents: &'a str, key: &str) -> Option<&'a str> {
     let mut in_main = false;
     for line in contents.lines().map(str::trim) {
         if line.starts_with('[') {
@@ -443,15 +468,55 @@ fn entry_enabled(contents: &str) -> bool {
         if !in_main {
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        match (key.trim(), value.trim()) {
-            ("Hidden", "true") | ("X-GNOME-Autostart-enabled", "false") => return false,
-            _ => {}
+        if let Some((k, v)) = line.split_once('=')
+            && k.trim() == key
+        {
+            return Some(v.trim());
         }
     }
-    true
+    None
+}
+
+/// The program an entry's `Exec` key starts: its first argument, unquoted
+/// as [`quote_exec_arg`] quotes it.
+fn exec_program(contents: &str) -> Option<PathBuf> {
+    let exec = unescape_string(main_group_value(contents, "Exec")?);
+    let exec = exec.trim_start();
+    let mut program = String::new();
+    if let Some(quoted) = exec.strip_prefix('"') {
+        let mut chars = quoted.chars();
+        loop {
+            match chars.next()? {
+                '"' => break,
+                '\\' => program.push(chars.next()?),
+                c => program.push(c),
+            }
+        }
+    } else {
+        program.extend(exec.chars().take_while(|c| !c.is_whitespace()));
+    }
+    let program = program.replace("%%", "%");
+    (!program.is_empty()).then(|| PathBuf::from(program))
+}
+
+/// Whether an autostart entry is turned on: GNOME skips entries that are
+/// hidden or have `X-GNOME-Autostart-enabled=false`.
+fn entry_enabled(contents: &str) -> bool {
+    main_group_value(contents, "Hidden") != Some("true")
+        && main_group_value(contents, "X-GNOME-Autostart-enabled") != Some("false")
+}
+
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Whether an autostart entry is turned on and its program is still there,
+/// which it is not once an AppImage is moved or deleted. A program given
+/// without a path is looked up in `PATH` at login and is not checked.
+fn entry_starts_app(contents: &str) -> bool {
+    entry_enabled(contents)
+        && exec_program(contents).is_some_and(|p| !p.is_absolute() || is_executable(&p))
 }
 
 impl Permission for Autostart {
@@ -461,7 +526,7 @@ impl Permission for Autostart {
 
     fn status(&self) -> PermissionStatus {
         match Self::entry_path().and_then(fs::read_to_string) {
-            Ok(contents) if entry_enabled(&contents) => PermissionStatus::Granted,
+            Ok(contents) if entry_starts_app(&contents) => PermissionStatus::Granted,
             _ => PermissionStatus::Missing,
         }
     }
@@ -484,6 +549,68 @@ impl Permission for Autostart {
             _ => Ok(()),
         }
     }
+}
+
+/// The window class GNOME matches the app's windows to its menu entry by:
+/// the app's program name, as in the menu entry of the `.deb`.
+const WM_CLASS: &str = "pc-wellbeing";
+
+/// The app-menu entry for an AppImage, which installs none itself.
+/// `TryExec` hides the entry once the AppImage is moved or deleted.
+fn menu_entry(appimage: &Path, icon: &Path) -> String {
+    let appimage_text = appimage.to_string_lossy();
+    format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=PC Wellbeing\n\
+         Comment=A calm, local-first digital wellbeing app\n\
+         Exec={}\n\
+         TryExec={}\n\
+         Icon={}\n\
+         StartupWMClass={WM_CLASS}\n\
+         Categories=Utility;\n\
+         Terminal=false\n",
+        quote_exec_arg(&appimage_text),
+        escape_string(&appimage_text),
+        escape_string(&icon.to_string_lossy()),
+    )
+}
+
+/// Writes `contents` to `path` through a temporary file, unless it already
+/// holds them. Returns whether it changed.
+fn write_if_changed(path: &Path, contents: &[u8]) -> io::Result<bool> {
+    if fs::read(path).is_ok_and(|current| current == contents) {
+        return Ok(false);
+    }
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no folder"))?;
+    fs::create_dir_all(dir)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
+    fs::write(&tmp, contents)?;
+    fs::rename(&tmp, path)?;
+    Ok(true)
+}
+
+fn install_menu_entry_in(data_home: &Path, appimage: &Path, icon_png: &[u8]) -> io::Result<bool> {
+    let icon = data_home
+        .join("icons/hicolor/256x256/apps")
+        .join(format!("{DESKTOP_ID}.png"));
+    let entry = data_home
+        .join("applications")
+        .join(format!("{DESKTOP_ID}.desktop"));
+    // The icon first, so the entry never points at a missing one.
+    let icon_changed = write_if_changed(&icon, icon_png)?;
+    let entry_changed = write_if_changed(&entry, menu_entry(appimage, &icon).as_bytes())?;
+    Ok(icon_changed || entry_changed)
+}
+
+/// Adds the running AppImage to the app menu, or points the entry at it
+/// again after it was moved. `icon_png` is the 256x256 app icon. Returns
+/// whether anything changed.
+pub fn install_menu_entry(appimage: &Path, icon_png: &[u8]) -> io::Result<bool> {
+    install_menu_entry_in(&paths::data_home()?, appimage, icon_png)
 }
 
 /// Whether a tray host is running: on GNOME, the AppIndicator extension
@@ -551,6 +678,102 @@ mod tests {
         assert!(entry_enabled(
             "[Desktop Entry]\nExec=x\n[Desktop Action a]\nHidden=true\n"
         ));
+    }
+
+    #[test]
+    fn reads_back_the_program_of_an_entry() {
+        for program in [
+            "/opt/PC Wellbeing/pc-wellbeing",
+            "/home/a/Apps/PC_Wellbeing_0.1.0_amd64.AppImage",
+            "/a/$b`c\"d\\e 100%",
+        ] {
+            let entry = autostart_entry(Path::new(program));
+            assert_eq!(exec_program(&entry), Some(PathBuf::from(program)));
+        }
+        assert_eq!(
+            exec_program("[Desktop Entry]\nExec=pc-wellbeing --autostart\n"),
+            Some(PathBuf::from("pc-wellbeing"))
+        );
+        // `\s` is a space, which separates arguments outside quotes.
+        assert_eq!(
+            exec_program("[Desktop Entry]\nExec=/usr/bin/a\\sb %U\n"),
+            Some(PathBuf::from("/usr/bin/a"))
+        );
+        assert_eq!(
+            exec_program("[Desktop Entry]\nExec=\"/unterminated\n"),
+            None
+        );
+        assert_eq!(exec_program("[Desktop Entry]\nName=x\n"), None);
+        assert_eq!(
+            exec_program("[Desktop Entry]\nName=x\n[Desktop Action a]\nExec=/b\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn an_entry_whose_program_is_gone_does_not_start_the_app() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("stale");
+        let program = root.join("PC Wellbeing.AppImage");
+        let entry = autostart_entry(&program);
+        assert!(!entry_starts_app(&entry), "missing program");
+
+        fs::write(&program, "").unwrap();
+        assert!(!entry_starts_app(&entry), "not executable");
+
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(entry_starts_app(&entry));
+        assert!(!entry_starts_app(&entry.replace("=true", "=false")));
+
+        // A program found through PATH is not checked.
+        assert!(entry_starts_app("[Desktop Entry]\nExec=pc-wellbeing\n"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_menu_entry_runs_the_appimage_and_hides_once_it_is_gone() {
+        let entry = menu_entry(
+            Path::new("/home/a/My Apps/PCW.AppImage"),
+            Path::new("/home/a/.local/share/icons/x.png"),
+        );
+        assert!(entry.starts_with("[Desktop Entry]\n"));
+        assert!(entry.contains("Exec=\"/home/a/My Apps/PCW.AppImage\"\n"));
+        assert!(entry.contains("TryExec=/home/a/My Apps/PCW.AppImage\n"));
+        assert!(entry.contains("Icon=/home/a/.local/share/icons/x.png\n"));
+        assert!(entry.contains(&format!("StartupWMClass={WM_CLASS}\n")));
+        assert_eq!(
+            exec_program(&entry),
+            Some(PathBuf::from("/home/a/My Apps/PCW.AppImage"))
+        );
+        assert_eq!(escape_string("a\\b\nc"), "a\\\\b\\nc");
+    }
+
+    #[test]
+    fn installs_and_moves_the_menu_entry() {
+        let data = scratch("menu");
+        let entry_path = data.join(format!("applications/{DESKTOP_ID}.desktop"));
+        let icon_path = data.join(format!("icons/hicolor/256x256/apps/{DESKTOP_ID}.png"));
+
+        assert!(install_menu_entry_in(&data, Path::new("/a/PCW.AppImage"), b"png").unwrap());
+        assert_eq!(fs::read(&icon_path).unwrap(), b"png");
+        let entry = fs::read_to_string(&entry_path).unwrap();
+        assert_eq!(exec_program(&entry), Some(PathBuf::from("/a/PCW.AppImage")));
+        assert!(entry.contains(&format!("Icon={}\n", icon_path.display())));
+        assert!(
+            !install_menu_entry_in(&data, Path::new("/a/PCW.AppImage"), b"png").unwrap(),
+            "unchanged files are left alone"
+        );
+
+        assert!(install_menu_entry_in(&data, Path::new("/b/PCW.AppImage"), b"png").unwrap());
+        let entry = fs::read_to_string(&entry_path).unwrap();
+        assert_eq!(exec_program(&entry), Some(PathBuf::from("/b/PCW.AppImage")));
+        // No temporary files are left next to the entry.
+        let names: Vec<_> = fs::read_dir(entry_path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 1);
+        fs::remove_dir_all(&data).unwrap();
     }
 
     fn scratch(name: &str) -> PathBuf {

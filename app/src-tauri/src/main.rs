@@ -133,6 +133,23 @@ fn extension_dir<R: Runtime>(_app: &AppHandle<R>) -> Option<PathBuf> {
     None
 }
 
+/// Started from an AppImage, which installs nothing itself, the app adds
+/// itself to the app menu, and points the entry at the AppImage again after
+/// it was moved.
+#[cfg(target_os = "linux")]
+fn install_menu_entry() {
+    use pcw_core::platform::linux_session;
+    let Some(appimage) = permissions::running_appimage() else {
+        return;
+    };
+    let icon = include_bytes!("../icons/128x128@2x.png");
+    match linux_session::install_menu_entry(&appimage, icon) {
+        Ok(true) => log_info!("Added {} to the app menu.", appimage.display()),
+        Ok(false) => {}
+        Err(e) => log_warn!("Could not add the AppImage to the app menu: {e}"),
+    }
+}
+
 fn main() {
     let app = tauri::Builder::default()
         // Must come first: a second launch only shows the running app. A
@@ -201,6 +218,8 @@ fn main() {
             // Checked off the main thread: D-Bus calls and gsettings.
             let handle = app.handle().clone();
             std::thread::spawn(move || {
+                #[cfg(target_os = "linux")]
+                install_menu_entry();
                 let state = handle.state::<AppState>();
                 for permission in &state.permissions {
                     log_info!(
