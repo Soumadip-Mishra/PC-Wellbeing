@@ -8,7 +8,7 @@ See where your screen time goes, apart from what runs in the background.
 ![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-2024-000000?logo=rust&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
-![Platforms](https://img.shields.io/badge/platform-Linux%20%28GNOME%29-4c8eda)
+![Platforms](https://img.shields.io/badge/platform-Linux%20%28GNOME%29%20%7C%20Windows-4c8eda)
 ![Version](https://img.shields.io/badge/version-0.1.0-3fb950)
 
 </div>
@@ -35,23 +35,23 @@ See where your screen time goes, apart from what runs in the background.
   Everything stays on your computer, with no account, no telemetry, and no network access.
   Export everything as CSV or JSON, or delete it all, from Settings.
 
-Coming next: the Windows and macOS versions.
+Coming next: the macOS version.
 Later releases plan per-app data usage, app timers, and focus and bedtime modes.
 
 ---
 
 ## Download and install
 
-There are no installers yet.
-
 > PC Wellbeing is in early development.
-> Build it yourself with the steps in [Build from source](#build-from-source).
+> Unsigned test builds appear on the [Releases](https://github.com/Soumadip-Mishra/PC-Wellbeing/releases) page as pre-releases, or build it yourself with the steps in [Build from source](#build-from-source).
 
 | System | Status |
 |---|---|
-| Linux (GNOME 46 to 50 on Wayland) | Builds and tracks from source |
-| Windows 10+ | Planned |
+| Linux (GNOME 46 to 50 on Wayland) | Builds and tracks from source; test builds as `.deb` and `.AppImage` |
+| Windows 10+ | Unsigned test builds as `-setup.exe`, being tested ([checklist](docs/testing-windows.md)) |
 | macOS 13+ | Planned |
+
+Windows warns before running an unsigned installer: click **More info**, then **Run anyway**.
 
 ---
 
@@ -60,6 +60,7 @@ There are no installers yet.
 | System | File |
 |---|---|
 | Linux | `~/.local/share/pc-wellbeing/pcw.db` (or `$XDG_DATA_HOME/pc-wellbeing/pcw.db`) |
+| Windows | `%LOCALAPPDATA%\pc-wellbeing\pcw.db` |
 
 The database is readable only by you.
 History older than 90 days is deleted automatically; change this in Settings > Your data.
