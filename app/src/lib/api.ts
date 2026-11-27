@@ -176,7 +176,7 @@ export interface Zone {
   label: string;
 }
 
-export type PermissionId = "shellExtension" | "autostart" | "notifications";
+export type PermissionId = "shellExtension" | "autostart" | "notifications" | "windowTitles";
 export type PermissionStatus = "granted" | "missing" | "needsRelogin";
 
 export interface Permission {

@@ -298,7 +298,7 @@ fn dto(permission: &dyn Permission) -> PermissionDto {
 }
 
 /// Runs `f` with one permission on a blocking thread: checks run D-Bus
-/// calls and `gsettings`.
+/// calls and `gsettings`, and on macOS wait for system prompts.
 async fn with_permission<T: Send + 'static>(
     app: AppHandle,
     id: PermissionId,
@@ -317,12 +317,19 @@ async fn with_permission<T: Send + 'static>(
     .map_err(err)?
 }
 
-/// Every permission with its live status.
+/// Every permission with its live status. Those that only window titles
+/// need are left out while title recording is off.
 #[tauri::command]
 pub async fn permissions(app: AppHandle) -> Result<Vec<PermissionDto>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        state.permissions.iter().map(|p| dto(p.as_ref())).collect()
+        let titles = Settings::load(&lock(&state.db)).is_ok_and(|s| s.tracker.record_titles);
+        state
+            .permissions
+            .iter()
+            .filter(|p| titles || !p.only_with_titles())
+            .map(|p| dto(p.as_ref()))
+            .collect()
     })
     .await
     .map_err(err)

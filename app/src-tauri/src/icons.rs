@@ -5,7 +5,8 @@
 //!
 //! Only icon files found for an app ID are served, never arbitrary paths.
 //! On Windows the app ID is an exe path, and only the icon inside that exe
-//! is served, encoded as PNG.
+//! is served, encoded as PNG. On macOS the app ID is a bundle ID, and only
+//! the icon of the app installed under it is served, also as PNG.
 
 use std::borrow::Cow;
 use std::sync::Mutex;
@@ -25,9 +26,9 @@ pub struct Icons {
     #[cfg(target_os = "linux")]
     finder: Mutex<pcw_core::platform::linux_desktop::IconFinder>,
     /// Encoded icons by app ID, including the apps that have none.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     cache: Mutex<std::collections::HashMap<AppId, Option<Vec<u8>>>>,
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     _finder: Mutex<()>,
 }
 
@@ -36,9 +37,9 @@ impl Icons {
         Self {
             #[cfg(target_os = "linux")]
             finder: Mutex::new(pcw_core::platform::linux_desktop::IconFinder::from_env()),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             cache: Mutex::new(std::collections::HashMap::new()),
-            #[cfg(not(any(target_os = "linux", windows)))]
+            #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
             _finder: Mutex::new(()),
         }
     }
@@ -58,18 +59,21 @@ impl Icons {
         Some((std::fs::read(&path).ok()?, content_type))
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn load(&self, app_id: &AppId) -> Option<(Vec<u8>, &'static str)> {
         if let Some(cached) = crate::lock(&self.cache).get(app_id) {
             return cached.clone().map(|png| (png, "image/png"));
         }
         // Read without holding the lock: icon extraction touches the disk.
+        #[cfg(windows)]
         let png = pcw_core::platform::windows_icons::exe_icon_png(app_id.as_str());
+        #[cfg(target_os = "macos")]
+        let png = pcw_core::platform::macos_icons::app_icon_png(app_id.as_str());
         crate::lock(&self.cache).insert(app_id.clone(), png.clone());
         png.map(|png| (png, "image/png"))
     }
 
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     fn load(&self, _app_id: &AppId) -> Option<(Vec<u8>, &'static str)> {
         None
     }

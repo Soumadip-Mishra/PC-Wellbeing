@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The Start at login agent, registered with SMAppService from
+     Settings > Permissions. It starts the app once per login with
+     the autostart flag, so it opens in the menu bar without a window. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>io.github.soumadip_mishra.PCWellbeing.autostart</string>
+	<key>BundleProgram</key>
+	<string>Contents/MacOS/pc-wellbeing</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>Contents/MacOS/pc-wellbeing</string>
+		<string>--autostart</string>
+	</array>
+	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>io.github.soumadip_mishra.PCWellbeing</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+</dict>
+</plist>

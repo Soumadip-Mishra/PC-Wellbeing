@@ -152,11 +152,12 @@ impl<P: Platform, B: BackgroundSource> Tracker<P, B> {
     /// `None` only foreground time is recorded). `report_samples` adds an
     /// [`Event::Sample`] per background sample.
     pub fn new(
-        platform: P,
+        mut platform: P,
         background: Option<B>,
         settings: TrackerSettings,
         report_samples: bool,
     ) -> Self {
+        platform.set_record_titles(settings.record_titles);
         Self {
             platform,
             background,
@@ -185,6 +186,7 @@ impl<P: Platform, B: BackgroundSource> Tracker<P, B> {
     /// Applies changed settings from the next tick on.
     pub fn set_settings(&mut self, settings: TrackerSettings) {
         self.sessionizer.set_record_titles(settings.record_titles);
+        self.platform.set_record_titles(settings.record_titles);
         self.settings = settings;
     }
 
@@ -341,13 +343,18 @@ impl<P: Platform, B: BackgroundSource> Tracker<P, B> {
 
 /// The tracker for this OS: on GNOME, focus from the Shell extension and
 /// background activity from cgroups and PipeWire; on Windows, focus from
-/// Win32 and background activity from process times and WASAPI.
+/// Win32 and background activity from process times and WASAPI; on macOS,
+/// focus from NSWorkspace and background activity from process times and
+/// Core Audio.
 #[cfg(target_os = "linux")]
 pub type SystemTracker = Tracker<platform::gnome::Gnome, platform::linux::LinuxBackground>;
 #[cfg(windows)]
 pub type SystemTracker =
     Tracker<platform::windows::Windows, platform::windows_background::WindowsBackground>;
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_os = "macos")]
+pub type SystemTracker =
+    Tracker<platform::macos::Macos, platform::macos_background::MacosBackground>;
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub type SystemTracker = Tracker<platform::Unsupported, platform::Unsupported>;
 
 /// Starts this OS's tracker. Fails when the focus sources are unreachable
@@ -355,7 +362,7 @@ pub type SystemTracker = Tracker<platform::Unsupported, platform::Unsupported>;
 /// [`platform::SUPPORTED`]). A background source that cannot start is
 /// returned as the second value, and the tracker then records foreground
 /// time only.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn start_system(
     settings: TrackerSettings,
     report_samples: bool,
@@ -370,6 +377,11 @@ pub fn start_system(
         platform::windows::Windows::new(),
         platform::windows_background::WindowsBackground::start(),
     );
+    #[cfg(target_os = "macos")]
+    let (focus, background) = (
+        platform::macos::Macos::new(),
+        platform::macos_background::MacosBackground::start(),
+    );
 
     let (background, error) = match background {
         Ok(source) => (Some(source), None),
@@ -381,7 +393,7 @@ pub fn start_system(
     ))
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub fn start_system(
     _settings: TrackerSettings,
     _report_samples: bool,

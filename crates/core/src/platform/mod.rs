@@ -18,6 +18,18 @@ pub mod linux_desktop;
 pub mod linux_proc;
 #[cfg(target_os = "linux")]
 pub mod linux_session;
+#[cfg(target_os = "macos")]
+pub mod macos;
+#[cfg(any(target_os = "macos", test))]
+pub mod macos_apps;
+#[cfg(target_os = "macos")]
+pub mod macos_audio;
+#[cfg(target_os = "macos")]
+pub mod macos_background;
+#[cfg(target_os = "macos")]
+pub mod macos_icons;
+#[cfg(target_os = "macos")]
+pub mod macos_session;
 #[cfg(any(windows, test))]
 pub mod png;
 #[cfg(windows)]
@@ -42,7 +54,7 @@ use crate::sessionizer::Observed;
 
 /// Whether this OS has a tracker yet. Where it has none, the app runs and
 /// shows past data but records nothing.
-pub const SUPPORTED: bool = cfg!(any(target_os = "linux", windows));
+pub const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos", windows));
 
 /// A platform source failed, for example a D-Bus service is missing.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -80,6 +92,10 @@ pub trait Platform {
     /// Whether `window`'s app keeps the session active without input, for
     /// example by holding an idle inhibitor while playing a video.
     fn keeps_awake(&mut self, window: &Window) -> Result<bool, PlatformError>;
+    /// Tells the platform whether window titles are recorded, so one that
+    /// pays for reading them (macOS asks each app) only does so when they
+    /// are.
+    fn set_record_titles(&mut self, _on: bool) {}
 }
 
 /// Which sources failed in the last poll, with their error messages.

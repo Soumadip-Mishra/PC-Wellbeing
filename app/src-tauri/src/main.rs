@@ -49,14 +49,42 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Shows, restores and focuses the dashboard window.
+/// Shows, restores and focuses the dashboard window. On macOS the app gets
+/// a Dock icon and an app menu while the window is open.
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
+    set_in_dock(app, true);
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
     }
 }
+
+/// Hides the dashboard window, leaving the tray or menu bar icon.
+fn hide_main_window<R: Runtime>(window: &tauri::Window<R>) {
+    let _ = window.hide();
+    set_in_dock(window.app_handle(), false);
+}
+
+/// On macOS, switches between a regular app with a Dock icon (while the
+/// window is open) and a menu bar app without one (while it is hidden).
+/// The bundle starts as the latter (`LSUIElement`), so starting at login
+/// shows no Dock icon at all.
+#[cfg(target_os = "macos")]
+fn set_in_dock<R: Runtime>(app: &AppHandle<R>, in_dock: bool) {
+    use tauri::ActivationPolicy;
+    let policy = if in_dock {
+        ActivationPolicy::Regular
+    } else {
+        ActivationPolicy::Accessory
+    };
+    if let Err(e) = app.set_activation_policy(policy) {
+        log_warn!("Could not change the Dock icon: {e}");
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_in_dock<R: Runtime>(_app: &AppHandle<R>, _in_dock: bool) {}
 
 /// Sends what the tracker thread reports to the tray, the window and the
 /// notification server.
@@ -107,9 +135,13 @@ fn extension_dir<R: Runtime>(_app: &AppHandle<R>) -> Option<PathBuf> {
 
 fn main() {
     let app = tauri::Builder::default()
-        // Must come first: a second launch only shows the running app.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main_window(app);
+        // Must come first: a second launch only shows the running app. A
+        // launch by the login item is ignored: on macOS registering it
+        // starts a copy right away, while the app is already running.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !args.iter().any(|arg| arg == AUTOSTART_FLAG) {
+                show_main_window(app);
+            }
         }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
@@ -158,6 +190,9 @@ fn main() {
             let at_login = std::env::args().any(|arg| arg == AUTOSTART_FLAG);
             if !at_login || !onboarded {
                 show_main_window(app.handle());
+            } else if has_tray {
+                // `tauri dev` ignores the bundle's LSUIElement.
+                set_in_dock(app.handle(), false);
             } else if !has_tray && let Some(window) = app.get_webview_window(MAIN_WINDOW) {
                 let _ = window.show();
                 let _ = window.minimize();
@@ -186,11 +221,11 @@ fn main() {
                     .app_handle()
                     .try_state::<AppState>()
                     .is_none_or(|state| state.has_tray);
-                let _ = if has_tray {
-                    window.hide()
+                if has_tray {
+                    hide_main_window(window);
                 } else {
-                    window.minimize()
-                };
+                    let _ = window.minimize();
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![

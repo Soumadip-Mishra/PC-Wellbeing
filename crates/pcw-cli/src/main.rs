@@ -27,7 +27,8 @@ Commands:
 
 Options:
   --db <path>          Database file (default: pcw.db in the data folder:
-                       $XDG_DATA_HOME/pc-wellbeing, or %LOCALAPPDATA%\\pc-wellbeing on Windows)
+                       $XDG_DATA_HOME/pc-wellbeing, %LOCALAPPDATA%\\pc-wellbeing on Windows,
+                       or ~/Library/Application Support/pc-wellbeing on macOS)
   --date <YYYY-MM-DD>  Day for today and spans (default: the current day)
   --titles             Record window titles while tracking (off by default)
   --cpu-log <file>     While tracking, append every app's CPU use to a CSV file,
@@ -250,15 +251,42 @@ fn track(db: &mut Storage, calendar: &Calendar, options: &TrackOptions) -> Resul
             }
         }
 
-        match stop_rx.recv_timeout(POLL_INTERVAL) {
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        if stop_requested(&stop_rx, POLL_INTERVAL) {
+            break;
         }
     }
 
     tracker.finish(db, Timestamp::now())?;
     println!("Stopped.");
     Ok(())
+}
+
+/// Waits up to `timeout` for a stop request.
+#[cfg(not(target_os = "macos"))]
+fn stop_requested(stop: &mpsc::Receiver<()>, timeout: std::time::Duration) -> bool {
+    !matches!(
+        stop.recv_timeout(timeout),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    )
+}
+
+/// Waits up to `timeout` for a stop request while turning the main run
+/// loop, which NSWorkspace needs to notice app switches.
+#[cfg(target_os = "macos")]
+fn stop_requested(stop: &mpsc::Receiver<()>, timeout: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match stop.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => {}
+            Ok(()) | Err(mpsc::TryRecvError::Disconnected) => return true,
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        // Wakes early for each event; at most 100 ms between stop checks.
+        pcw_core::platform::macos::run_main_loop(left.min(std::time::Duration::from_millis(100)));
+    }
 }
 
 /// What to check when the focused app cannot be read.

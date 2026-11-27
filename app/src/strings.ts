@@ -135,7 +135,7 @@ export const strings = {
       "Another PC Wellbeing tracker, such as pcw-cli, is recording right now. This app takes over when it stops.",
     failed: (message: string) =>
       `Tracking stopped because of an error and restarts in 30 seconds. ${message}`,
-    unsupported: "Tracking is not available on this system yet. It works on Linux with GNOME and on Windows so far.",
+    unsupported: "Tracking is not available on this system yet. It works on Linux with GNOME, Windows and macOS.",
   },
 
   loadError: (message: string) => `Could not load this day: ${message}`,
@@ -182,7 +182,7 @@ export const strings = {
     resume: "Resume",
     general: "General",
     startAtLogin: "Start at login",
-    startAtLoginHelp: "Starts quietly in the tray when you log in, so the whole day is tracked.",
+    startAtLoginHelp: "Starts quietly in the tray or menu bar when you log in, so the whole day is tracked.",
     theme: "Theme",
     themes: { system: "System", light: "Light", dark: "Dark" },
     calendar: "Calendar",
@@ -232,11 +232,15 @@ export const strings = {
     },
     autostart: {
       title: "Start at login",
-      reason: "Starts PC Wellbeing in the tray when you log in, so the whole day is tracked.",
+      reason: "Starts PC Wellbeing in the tray or menu bar when you log in, so the whole day is tracked.",
     },
     notifications: {
       title: "Notifications",
-      reason: "Lets break reminders pop up as notifications. Grant opens Windows Settings, where PC Wellbeing's notifications can be turned on.",
+      reason: "Lets break reminders pop up as notifications. If they were turned off, Grant opens the system settings where they can be turned back on.",
+    },
+    windowTitles: {
+      title: "Window titles",
+      reason: "Lets PC Wellbeing read the focused window's title while Record window titles is on. macOS lists this under Accessibility; Grant opens System Settings, where PC Wellbeing can be switched on.",
     },
     status: { granted: "Granted", missing: "Missing", needsRelogin: "Needs re-login" },
     grant: "Grant",

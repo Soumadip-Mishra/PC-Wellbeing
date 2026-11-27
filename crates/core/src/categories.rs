@@ -268,8 +268,97 @@ pub fn known_exe(app_id: &AppId) -> Option<Category> {
         .map(|(_, category)| *category)
 }
 
-/// The guess used where no desktop files exist (Windows, and macOS until
-/// its own table arrives): the known-apps and known-exes tables, else Other.
+/// Well-known macOS apps by bundle ID, ignoring case. Most Mac apps carry no
+/// usable category, so this table is the whole guess there.
+const KNOWN_BUNDLES: &[(&str, Category)] = &[
+    // Browsing
+    ("com.apple.Safari", Category::Browsing),
+    ("com.google.Chrome", Category::Browsing),
+    ("org.mozilla.firefox", Category::Browsing),
+    ("com.brave.Browser", Category::Browsing),
+    ("com.microsoft.edgemac", Category::Browsing),
+    ("company.thebrowser.Browser", Category::Browsing),
+    ("com.operasoftware.Opera", Category::Browsing),
+    ("com.vivaldi.Vivaldi", Category::Browsing),
+    ("app.zen-browser.zen", Category::Browsing),
+    // Communication
+    ("com.apple.mail", Category::Communication),
+    ("com.apple.MobileSMS", Category::Communication),
+    ("com.apple.FaceTime", Category::Communication),
+    ("com.microsoft.Outlook", Category::Communication),
+    ("com.microsoft.teams2", Category::Communication),
+    ("com.tinyspeck.slackmacgap", Category::Communication),
+    ("us.zoom.xos", Category::Communication),
+    ("net.whatsapp.WhatsApp", Category::Communication),
+    ("ru.keepcoder.Telegram", Category::Communication),
+    ("org.whispersystems.signal-desktop", Category::Communication),
+    ("org.mozilla.thunderbird", Category::Communication),
+    // Social
+    ("com.hnc.Discord", Category::Social),
+    // Entertainment
+    ("com.spotify.client", Category::Entertainment),
+    ("com.apple.Music", Category::Entertainment),
+    ("com.apple.TV", Category::Entertainment),
+    ("com.apple.podcasts", Category::Entertainment),
+    ("org.videolan.vlc", Category::Entertainment),
+    ("io.mpv", Category::Entertainment),
+    ("com.valvesoftware.steam", Category::Entertainment),
+    // Productive
+    ("com.microsoft.VSCode", Category::Productive),
+    ("com.apple.dt.Xcode", Category::Productive),
+    ("com.jetbrains.intellij", Category::Productive),
+    ("com.jetbrains.pycharm", Category::Productive),
+    ("com.jetbrains.CLion", Category::Productive),
+    ("com.jetbrains.rustrover", Category::Productive),
+    ("com.jetbrains.WebStorm", Category::Productive),
+    ("com.google.android.studio", Category::Productive),
+    ("com.sublimetext.4", Category::Productive),
+    ("com.apple.Terminal", Category::Productive),
+    ("com.googlecode.iterm2", Category::Productive),
+    ("com.github.wez.wezterm", Category::Productive),
+    ("org.alacritty", Category::Productive),
+    ("com.mitchellh.ghostty", Category::Productive),
+    ("dev.warp.Warp-Stable", Category::Productive),
+    ("com.microsoft.Word", Category::Productive),
+    ("com.microsoft.Excel", Category::Productive),
+    ("com.microsoft.Powerpoint", Category::Productive),
+    ("com.microsoft.onenote.mac", Category::Productive),
+    ("com.apple.iWork.Pages", Category::Productive),
+    ("com.apple.iWork.Numbers", Category::Productive),
+    ("com.apple.iWork.Keynote", Category::Productive),
+    ("org.libreoffice.script", Category::Productive),
+    ("com.apple.Notes", Category::Productive),
+    ("com.apple.iCal", Category::Productive),
+    ("com.apple.reminders", Category::Productive),
+    ("md.obsidian", Category::Productive),
+    ("notion.id", Category::Productive),
+    ("com.figma.Desktop", Category::Productive),
+    ("org.blenderfoundation.blender", Category::Productive),
+    ("org.inkscape.Inkscape", Category::Productive),
+    // Utilities
+    ("com.apple.finder", Category::Utilities),
+    ("com.apple.systempreferences", Category::Utilities),
+    ("com.apple.ActivityMonitor", Category::Utilities),
+    ("com.apple.calculator", Category::Utilities),
+    ("com.apple.Preview", Category::Utilities),
+    ("com.apple.TextEdit", Category::Utilities),
+    ("com.apple.AppStore", Category::Utilities),
+    ("com.apple.archiveutility", Category::Utilities),
+    ("com.apple.DiskUtility", Category::Utilities),
+    ("com.apple.Console", Category::Utilities),
+];
+
+/// The category from [`KNOWN_BUNDLES`], if `app_id` is listed there.
+pub fn known_bundle(app_id: &AppId) -> Option<Category> {
+    let id = app_id.as_str();
+    KNOWN_BUNDLES
+        .iter()
+        .find(|(known, _)| known.eq_ignore_ascii_case(id))
+        .map(|(_, category)| *category)
+}
+
+/// The guess used where no desktop files exist (Windows and macOS): the
+/// known-apps, known-exes and known-bundles tables, else Other.
 #[derive(Debug, Default)]
 pub struct TableGuess;
 
@@ -277,6 +366,7 @@ impl Guess for TableGuess {
     fn guess(&mut self, app_id: &AppId) -> Category {
         known_app(app_id)
             .or_else(|| known_exe(app_id))
+            .or_else(|| known_bundle(app_id))
             .unwrap_or(Category::Other)
     }
 }
@@ -417,6 +507,19 @@ mod tests {
         assert_eq!(of(r"D:\Games\Unknown\game.exe"), Other);
         assert_eq!(of("discord"), Social, "the known-apps table still applies");
         assert_eq!(of("chrome.exe"), Other, "only exe paths match");
+    }
+
+    #[test]
+    fn guesses_mac_apps_from_their_bundle_id() {
+        let mut guess = TableGuess;
+        let mut of = |id: &str| guess.guess(&AppId::new(id));
+        use Category::*;
+        assert_eq!(of("com.apple.Safari"), Browsing);
+        assert_eq!(of("com.google.chrome"), Browsing, "case does not matter");
+        assert_eq!(of("com.hnc.Discord"), Social);
+        assert_eq!(of("com.microsoft.VSCode"), Productive);
+        assert_eq!(of("com.apple.finder"), Utilities);
+        assert_eq!(of("com.example.unknown"), Other);
     }
 
     #[test]

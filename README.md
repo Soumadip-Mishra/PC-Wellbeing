@@ -8,7 +8,7 @@ See where your screen time goes, apart from what runs in the background.
 ![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-2024-000000?logo=rust&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
-![Platforms](https://img.shields.io/badge/platform-Linux%20%28GNOME%29%20%7C%20Windows-4c8eda)
+![Platforms](https://img.shields.io/badge/platform-Linux%20%28GNOME%29%20%7C%20Windows%20%7C%20macOS-4c8eda)
 ![Version](https://img.shields.io/badge/version-0.1.0-3fb950)
 
 </div>
@@ -35,7 +35,6 @@ See where your screen time goes, apart from what runs in the background.
   Everything stays on your computer, with no account, no telemetry, and no network access.
   Export everything as CSV or JSON, or delete it all, from Settings.
 
-Coming next: the macOS version.
 Later releases plan per-app data usage, app timers, and focus and bedtime modes.
 
 ---
@@ -49,9 +48,10 @@ Later releases plan per-app data usage, app timers, and focus and bedtime modes.
 |---|---|
 | Linux (GNOME 46 to 50 on Wayland) | Builds and tracks from source; test builds as `.deb` and `.AppImage` |
 | Windows 10+ | Unsigned test builds as `-setup.exe`, being tested ([checklist](docs/testing-windows.md)) |
-| macOS 13+ | Planned |
+| macOS 13+ | Unsigned test builds as `.dmg` for Apple silicon and Intel, being tested ([checklist](docs/testing-macos.md)) |
 
 Windows warns before running an unsigned installer: click **More info**, then **Run anyway**.
+macOS blocks the first launch of an unsigned app: on macOS 15 or later click **Open Anyway** in System Settings > Privacy & Security; on macOS 13 or 14 right-click the app and choose **Open**.
 
 ---
 
@@ -61,10 +61,11 @@ Windows warns before running an unsigned installer: click **More info**, then **
 |---|---|
 | Linux | `~/.local/share/pc-wellbeing/pcw.db` (or `$XDG_DATA_HOME/pc-wellbeing/pcw.db`) |
 | Windows | `%LOCALAPPDATA%\pc-wellbeing\pcw.db` |
+| macOS | `~/Library/Application Support/pc-wellbeing/pcw.db` |
 
 The database is readable only by you.
 History older than 90 days is deleted automatically; change this in Settings > Your data.
-Closing the window keeps tracking in the background; quit from the tray icon's menu, or from the menu at the top right of the window.
+Closing the window keeps tracking in the background; quit from the tray icon's menu (the menu bar icon on macOS), or from the menu at the top right of the window.
 
 ---
 
@@ -84,6 +85,7 @@ You need Rust, Node.js, and the system libraries Tauri uses.
    sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
    ```
    For Fedora, Arch, and other distributions, see [Tauri's prerequisites](https://v2.tauri.app/start/prerequisites/#linux).
+   On macOS, install the Xcode Command Line Tools with `xcode-select --install` instead; the GNOME extension step below does not apply.
 
 Then clone the repository, install the GNOME Shell extension, and start the app:
 

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "mainBinaryName": "pc-wellbeing",
+  "bundle": {
+    "macOS": {
+      "minimumSystemVersion": "13.0",
+      "infoPlist": "macos/Info.plist",
+      "files": {
+        "Library/LaunchAgents/io.github.soumadip_mishra.PCWellbeing.autostart.plist": "macos/io.github.soumadip_mishra.PCWellbeing.autostart.plist"
+      }
+    }
+  }
+}

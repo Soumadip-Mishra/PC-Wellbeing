@@ -83,7 +83,11 @@ export function Settings({ live, focus }: Props) {
     const next = { ...settings, ...change };
     setSettings(next);
     if (change.theme) applyTheme(change.theme);
-    run(saveSettings(next), load);
+    // Turning titles on or off changes which permissions are listed.
+    const saved = saveSettings(next).then(() => {
+      if (change.recordTitles !== undefined) perms.reload();
+    });
+    run(saved, load);
   };
 
   const exportAs = (format: ExportFormat | "logs") => {

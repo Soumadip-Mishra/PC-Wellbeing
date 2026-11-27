@@ -14,9 +14,12 @@ pub enum PermissionId {
     ShellExtension,
     /// Starting at login, so tracking covers the whole day.
     Autostart,
-    /// Showing break reminders as desktop notifications (Windows, where the
-    /// user can turn them off per app).
+    /// Showing break reminders as desktop notifications (Windows and macOS,
+    /// where the user can turn them off per app).
     Notifications,
+    /// Reading window titles (macOS, where it takes the Accessibility
+    /// permission). Only needed while title recording is on.
+    WindowTitles,
 }
 
 impl PermissionId {
@@ -25,6 +28,7 @@ impl PermissionId {
             Self::ShellExtension => "shellExtension",
             Self::Autostart => "autostart",
             Self::Notifications => "notifications",
+            Self::WindowTitles => "windowTitles",
         }
     }
 
@@ -33,6 +37,7 @@ impl PermissionId {
             "shellExtension" => Some(Self::ShellExtension),
             "autostart" => Some(Self::Autostart),
             "notifications" => Some(Self::Notifications),
+            "windowTitles" => Some(Self::WindowTitles),
             _ => None,
         }
     }
@@ -83,6 +88,11 @@ pub trait Permission: Send + Sync {
             self.id().as_str()
         )))
     }
+    /// Whether this access only matters while window titles are recorded,
+    /// so it is listed only then.
+    fn only_with_titles(&self) -> bool {
+        false
+    }
 }
 
 /// What the permissions need to know about the installed app.
@@ -128,7 +138,17 @@ pub fn system_permissions(context: &Context) -> Vec<Box<dyn Permission>> {
     ]
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_os = "macos")]
+pub fn system_permissions(_context: &Context) -> Vec<Box<dyn Permission>> {
+    use crate::platform::macos_session::{Autostart, Notifications, WindowTitles};
+    vec![
+        Box::new(Notifications),
+        Box::new(Autostart),
+        Box::new(WindowTitles),
+    ]
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub fn system_permissions(_context: &Context) -> Vec<Box<dyn Permission>> {
     Vec::new()
 }
