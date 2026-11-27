@@ -1,0 +1,91 @@
+# Builds, lints and tests every push and pull request on the three desktop
+# OSes. Each OS compiles its own platform code, so this is the only place the
+# Windows and macOS backends are checked.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Tauri's Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      # The app embeds the built UI, so it must exist before cargo compiles it.
+      - name: Build the UI
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Tests
+        if: runner.os != 'Windows'
+        run: cargo test --workspace --locked
+
+      # The app's test binary links TaskDialogIndirect from comctl32 v6, which
+      # Windows only provides to programs with the app manifest that
+      # tauri-build embeds in the real app but not in test binaries, so it
+      # cannot start there. Its tests check no Windows code and run on the
+      # other two OSes; clippy above still compiles them for Windows.
+      - name: Tests (core and CLI)
+        if: runner.os == 'Windows'
+        run: cargo test --workspace --locked --exclude pc-wellbeing
+
+  ui:
+    name: UI
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test

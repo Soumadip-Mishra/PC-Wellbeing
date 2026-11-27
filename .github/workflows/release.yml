@@ -1,0 +1,186 @@
+# Builds the installers for a version tag and publishes them as a GitHub
+# release.
+#
+# - `v0.3.0-beta.1` (any tag with a suffix): an unsigned pre-release titled
+#   "Unsigned test build", for friends testing on their machines.
+# - `v1.0.0` (no suffix): a public release. The gate job fails unless the
+#   signing secrets exist, so an unsigned build can never become the latest
+#   release.
+#
+# The release is created as a draft first and only published once every
+# installer has been uploaded, so nobody sees a half-finished release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  gate:
+    name: Release gate
+    runs-on: ubuntu-24.04
+    outputs:
+      prerelease: ${{ steps.kind.outputs.prerelease }}
+      release_id: ${{ steps.draft.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the tag against the app version
+        id: kind
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(jq -r .version app/src-tauri/tauri.conf.json)
+          base=${TAG#v}
+          base=${base%%-*}
+          if [ "$base" != "$version" ]; then
+            echo "::error::Tag $TAG does not match the app version $version in tauri.conf.json."
+            exit 1
+          fi
+          if [[ "$TAG" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Require the signing secrets for a public release
+        if: steps.kind.outputs.prerelease == 'false'
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          missing=()
+          [ -n "$WINDOWS_CERTIFICATE" ] || missing+=(WINDOWS_CERTIFICATE)
+          [ -n "$WINDOWS_CERTIFICATE_PASSWORD" ] || missing+=(WINDOWS_CERTIFICATE_PASSWORD)
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::A public release needs signed installers, but these secrets are missing: ${missing[*]}. Use a tag with a suffix such as ${GITHUB_REF_NAME}-beta.1 for an unsigned test build."
+            exit 1
+          fi
+
+      - name: Create the draft release
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ steps.kind.outputs.prerelease }}
+        run: |
+          # A re-run reuses the draft made by the first run.
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n 1)
+          if [ -z "$id" ]; then
+            if [ "$PRERELEASE" = "true" ]; then
+              id=$(gh api "repos/$GITHUB_REPOSITORY/releases" \
+                -f tag_name="$TAG" \
+                -f name="Unsigned test build $TAG" \
+                -F body=@.github/release-notes/unsigned-test-build.md \
+                -F draft=true -F prerelease=true --jq .id)
+            else
+              id=$(gh api "repos/$GITHUB_REPOSITORY/releases" \
+                -f tag_name="$TAG" \
+                -f name="PC Wellbeing $TAG" \
+                -F generate_release_notes=true \
+                -F draft=true -F prerelease=false --jq .id)
+            fi
+          fi
+          echo "release_id=$id" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.os }})
+    needs: gate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            args: --bundles deb,appimage
+          - os: windows-latest
+            args: --bundles nsis
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Tauri's Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install UI dependencies
+        working-directory: app
+        run: npm ci
+
+      # Follows https://v2.tauri.app/distribute/sign/windows/: the .pfx is
+      # imported into the user's certificate store and Tauri signs with it by
+      # thumbprint. Only public releases are signed; the gate job has already
+      # checked that the secrets exist.
+      - name: Import the Windows signing certificate
+        id: sign
+        if: runner.os == 'Windows' && needs.gate.outputs.prerelease == 'false'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP certificate
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $encoded = Join-Path $dir certificate.txt
+          $pfx = Join-Path $dir certificate.pfx
+          Set-Content -Path $encoded -Value $env:WINDOWS_CERTIFICATE
+          certutil -decode $encoded $pfx | Out-Null
+          Remove-Item $encoded
+          $password = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -Force -AsPlainText
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password |
+            Where-Object HasPrivateKey | Select-Object -First 1
+          Remove-Item $pfx
+          if (-not $cert) { throw "The certificate has no private key." }
+          $config = @{ bundle = @{ windows = @{
+            certificateThumbprint = $cert.Thumbprint
+            digestAlgorithm = 'sha256'
+            timestampUrl = 'http://timestamp.digicert.com'
+          } } } | ConvertTo-Json -Depth 4
+          Set-Content -Path app/src-tauri/tauri.signing.conf.json -Value $config
+          "args=--bundles nsis --config src-tauri/tauri.signing.conf.json" >> $env:GITHUB_OUTPUT
+
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: app
+          releaseId: ${{ needs.gate.outputs.release_id }}
+          args: ${{ steps.sign.outputs.args || matrix.args }}
+
+  publish:
+    name: Publish the release
+    needs: [gate, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Publish the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.gate.outputs.release_id }}
+          PRERELEASE: ${{ needs.gate.outputs.prerelease }}
+        run: |
+          latest=true
+          [ "$PRERELEASE" = "true" ] && latest=false
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+            -F draft=false -f make_latest="$latest" > /dev/null
