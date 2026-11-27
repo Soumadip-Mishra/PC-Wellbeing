@@ -33,7 +33,7 @@ const WATCHER_BUS: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 
 /// The app ID, used as the autostart entry's file name.
-pub const DESKTOP_ID: &str = "io.github.soumadip_mishra.PCWellbeing";
+pub const DESKTOP_ID: &str = "io.github.soumadipmishra.PCWellbeing";
 
 fn session() -> Result<Connection, PermissionError> {
     zbus::block_on(Connection::session())

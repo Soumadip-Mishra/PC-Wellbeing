@@ -27,7 +27,7 @@ use crate::permissions::{Permission, PermissionError, PermissionId, PermissionSt
 /// The launch agent inside the app bundle, at
 /// `Contents/Library/LaunchAgents/`. It starts the app with
 /// [`crate::permissions::AUTOSTART_FLAG`], so it opens in the menu bar only.
-pub const AUTOSTART_AGENT: &str = "io.github.soumadip_mishra.PCWellbeing.autostart.plist";
+pub const AUTOSTART_AGENT: &str = "io.github.soumadipmishra.PCWellbeing.autostart.plist";
 
 /// How long to wait for the notification center to answer.
 const NOTIFICATION_TIMEOUT: Duration = Duration::from_secs(5);

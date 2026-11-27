@@ -17,9 +17,9 @@ use crate::model::{AppId, Focus};
 /// UUID of the bundled Shell extension.
 pub const EXTENSION_UUID: &str = "pc-wellbeing@local";
 
-const EXT_BUS: &str = "io.github.soumadip_mishra.PCWellbeing.Shell";
-const EXT_PATH: &str = "/io/github/soumadip_mishra/PCWellbeing/Shell";
-const EXT_IFACE: &str = "io.github.soumadip_mishra.PCWellbeing.Shell1";
+const EXT_BUS: &str = "io.github.soumadipmishra.PCWellbeing.Shell";
+const EXT_PATH: &str = "/io/github/soumadipmishra/PCWellbeing/Shell";
+const EXT_IFACE: &str = "io.github.soumadipmishra.PCWellbeing.Shell1";
 
 const IDLE_BUS: &str = "org.gnome.Mutter.IdleMonitor";
 const IDLE_PATH: &str = "/org/gnome/Mutter/IdleMonitor/Core";

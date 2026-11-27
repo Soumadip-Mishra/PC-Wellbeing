@@ -191,7 +191,7 @@ Turn off **Start at login** in Settings > Permissions first, so nothing tries to
 3. Remove what PC Wellbeing set up for your user:
    ```sh
    gnome-extensions uninstall pc-wellbeing@local
-   rm -f ~/.config/autostart/io.github.soumadip_mishra.PCWellbeing.desktop
+   rm -f ~/.config/autostart/io.github.soumadipmishra.PCWellbeing.desktop
    ```
 4. To remove your data, delete `~/.local/share/pc-wellbeing`.
 
@@ -202,9 +202,9 @@ Turn off **Start at login** in Settings > Permissions first, so nothing tries to
 3. Remove what PC Wellbeing set up for your user:
    ```sh
    gnome-extensions uninstall pc-wellbeing@local
-   rm -f ~/.config/autostart/io.github.soumadip_mishra.PCWellbeing.desktop
-   rm -f ~/.local/share/applications/io.github.soumadip_mishra.PCWellbeing.desktop
-   rm -f ~/.local/share/icons/hicolor/256x256/apps/io.github.soumadip_mishra.PCWellbeing.png
+   rm -f ~/.config/autostart/io.github.soumadipmishra.PCWellbeing.desktop
+   rm -f ~/.local/share/applications/io.github.soumadipmishra.PCWellbeing.desktop
+   rm -f ~/.local/share/icons/hicolor/256x256/apps/io.github.soumadipmishra.PCWellbeing.png
    ```
 4. To remove your data, delete `~/.local/share/pc-wellbeing`.
 

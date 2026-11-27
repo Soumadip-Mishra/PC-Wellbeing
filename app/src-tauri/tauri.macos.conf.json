@@ -6,7 +6,7 @@
       "minimumSystemVersion": "13.0",
       "infoPlist": "macos/Info.plist",
       "files": {
-        "Library/LaunchAgents/io.github.soumadip_mishra.PCWellbeing.autostart.plist": "macos/io.github.soumadip_mishra.PCWellbeing.autostart.plist"
+        "Library/LaunchAgents/io.github.soumadipmishra.PCWellbeing.autostart.plist": "macos/io.github.soumadipmishra.PCWellbeing.autostart.plist"
       }
     }
   }

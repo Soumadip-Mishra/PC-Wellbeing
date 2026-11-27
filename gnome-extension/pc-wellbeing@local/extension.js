@@ -12,13 +12,13 @@ import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-const BUS_NAME = 'io.github.soumadip_mishra.PCWellbeing.Shell';
-const OBJECT_PATH = '/io/github/soumadip_mishra/PCWellbeing/Shell';
+const BUS_NAME = 'io.github.soumadipmishra.PCWellbeing.Shell';
+const OBJECT_PATH = '/io/github/soumadipmishra/PCWellbeing/Shell';
 const INTERFACE_VERSION = 1;
 
 const INTERFACE_XML = `
 <node>
-  <interface name="io.github.soumadip_mishra.PCWellbeing.Shell1">
+  <interface name="io.github.soumadipmishra.PCWellbeing.Shell1">
     <method name="GetFocus">
       <arg type="s" name="app_id" direction="out"/>
       <arg type="s" name="app_name" direction="out"/>

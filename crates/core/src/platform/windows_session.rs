@@ -26,7 +26,7 @@ const STARTUP_APPROVED_KEY: &str =
 const RUN_VALUE: &str = "PC Wellbeing";
 
 /// The app's notification ID, which is its Tauri bundle identifier.
-const APP_USER_MODEL_ID: &str = "io.github.soumadip_mishra.PCWellbeing";
+const APP_USER_MODEL_ID: &str = "io.github.soumadipmishra.PCWellbeing";
 const PUSH_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\PushNotifications";
 
 fn check(status: WIN32_ERROR, what: &str) -> Result<(), PermissionError> {
