@@ -160,14 +160,36 @@ pub fn create<R: Runtime>(app: &AppHandle<R>, live: &Live) -> tauri::Result<()> 
                 crate::show_main_window(tray.app_handle());
             }
         });
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
-    }
+    tray = with_icon(app, tray);
     tray.build(app)?;
     app.manage(TrayState {
         items: Mutex::new(Some(items)),
     });
     Ok(())
+}
+
+/// The tray shows the ring without the app icon's tile, so it stays sharp at
+/// 16 px. Linux gets a white ring because the GNOME top bar is dark; macOS
+/// gets a template image that the menu bar tints for light and dark. Windows
+/// uses the full-color app icon, as other tray apps there do. The sources are
+/// `tray-linux.svg` and `tray-macos.svg` next to `app-icon.svg`.
+#[cfg(target_os = "linux")]
+fn with_icon<R: Runtime>(_app: &AppHandle<R>, tray: TrayIconBuilder<R>) -> TrayIconBuilder<R> {
+    tray.icon(tauri::include_image!("icons/tray-linux.png"))
+}
+
+#[cfg(target_os = "macos")]
+fn with_icon<R: Runtime>(_app: &AppHandle<R>, tray: TrayIconBuilder<R>) -> TrayIconBuilder<R> {
+    tray.icon(tauri::include_image!("icons/tray-macos.png"))
+        .icon_as_template(true)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn with_icon<R: Runtime>(app: &AppHandle<R>, tray: TrayIconBuilder<R>) -> TrayIconBuilder<R> {
+    match app.default_window_icon() {
+        Some(icon) => tray.icon(icon.clone()),
+        None => tray,
+    }
 }
 
 fn on_menu<R: Runtime>(app: &AppHandle<R>, id: &str) {

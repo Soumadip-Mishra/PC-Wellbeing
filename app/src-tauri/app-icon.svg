@@ -1,6 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <rect x="64" y="64" width="896" height="896" rx="220" fill="#F6F3EE"/>
-  <circle cx="512" cy="512" r="290" fill="none" stroke="#D6E4D9" stroke-width="112"/>
-  <circle cx="512" cy="512" r="290" fill="none" stroke="#4F8A63" stroke-width="112"
-          stroke-linecap="round" stroke-dasharray="1366 1822" transform="rotate(-90 512 512)"/>
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4F9068"/>
+      <stop offset="1" stop-color="#2D5D43"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#plate)"/>
+  <circle cx="512" cy="512" r="250" fill="none" stroke="#F6F3EE" stroke-opacity="0.16" stroke-width="96"/>
+  <path d="M512,262 A250,250 0 1 1 262,512" fill="none" stroke="#F6F3EE" stroke-width="96" stroke-linecap="round"/>
+  <circle cx="335" cy="335" r="34" fill="#F2C46D"/>
+  <g fill="#F6F3EE">
+    <path fill-rule="evenodd" d="M422,410 h180 a26,26 0 0 1 26,26 v104 a26,26 0 0 1 -26,26 h-180 a26,26 0 0 1 -26,-26 v-104 a26,26 0 0 1 26,-26 Z M432,440 h160 v96 h-160 Z"/>
+    <rect x="494" y="560" width="36" height="40"/>
+    <rect x="446" y="592" width="132" height="26" rx="13"/>
+  </g>
 </svg>
