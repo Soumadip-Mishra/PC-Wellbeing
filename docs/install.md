@@ -27,8 +27,8 @@ GitHub replaces spaces in file names with dots, so a downloaded file starts with
 | Windows | `PC.Wellbeing_<version>_x64-setup.exe` | Windows 10 or 11 |
 | macOS on Apple silicon (M1 and later) | `PC.Wellbeing_<version>_aarch64.dmg` | macOS 13 or later |
 | macOS on Intel | `PC.Wellbeing_<version>_x64.dmg` | macOS 13 or later |
-| Debian, Ubuntu and their derivatives | `PC.Wellbeing_<version>_amd64.deb` | GNOME 46 to 50 on Wayland |
-| Other Linux distributions | `PC.Wellbeing_<version>_amd64.AppImage` | GNOME 46 to 50 on Wayland |
+| Debian, Ubuntu and their derivatives | `PC.Wellbeing_<version>_amd64.deb` | GNOME 46 to 50 or KDE Plasma 6, on Wayland |
+| Other Linux distributions | `PC.Wellbeing_<version>_amd64.AppImage` | GNOME 46 to 50 or KDE Plasma 6, on Wayland |
 
 The `.app.tar.gz` files are not needed to install; use the `.dmg` on macOS.
 To check which Mac you have, open the Apple menu > **About This Mac**: "Chip: Apple M..." is Apple silicon, "Processor: Intel" is Intel.
@@ -68,7 +68,8 @@ It also shows in the Dock while its window is open.
 
 ## Linux
 
-PC Wellbeing tracks apps on GNOME 46 to 50 on Wayland.
+PC Wellbeing tracks apps on GNOME 46 to 50 and on KDE Plasma 6, on Wayland.
+The same `.deb` and `.AppImage` work on both desktops.
 On other desktops it opens, but cannot see which app is in focus.
 
 ### Debian and Ubuntu (.deb)
@@ -111,7 +112,7 @@ Do not install the package called `fuse`, which can remove parts of your desktop
 
 ### Tray icon
 
-Ubuntu shows tray icons out of the box.
+Ubuntu and KDE Plasma show tray icons out of the box.
 Stock GNOME (Fedora, Arch and others) needs the AppIndicator extension, for example "AppIndicator and KStatusNotifierItem Support" from [extensions.gnome.org](https://extensions.gnome.org/).
 Without a tray, closing the window minimizes it instead of hiding it, and you quit from the menu at the top right of the window.
 
@@ -136,13 +137,17 @@ The permissions differ by system:
 
 | System | Permission | What it does |
 |---|---|---|
-| Linux | **GNOME Shell extension** | Lets PC Wellbeing see which app is in focus. Without it, screen time shows as "Unknown app". |
+| Linux (GNOME) | **GNOME Shell extension** | Lets PC Wellbeing see which app is in focus. Without it, screen time shows as "Unknown app". |
+| Linux (KDE Plasma) | **KWin script** | Lets PC Wellbeing see which app is in focus. Without it, screen time shows as "Unknown app". |
 | All | **Start at login** | Starts PC Wellbeing quietly in the tray when you log in, so the whole day is tracked. |
 | Windows, macOS | **Notifications** | Lets break reminders pop up. If they were turned off, **Grant** opens the system settings. |
 | macOS | **Window titles** | Only listed while **Record window titles** is on. macOS calls this Accessibility; **Grant** opens System Settings, where you switch PC Wellbeing on. |
 
-On Linux, the GNOME Shell extension card usually shows **Needs re-login** after **Grant**.
+On GNOME, the GNOME Shell extension card usually shows **Needs re-login** after **Grant**.
 GNOME only loads new extensions when you log in, so log out and back in once to finish.
+
+On KDE Plasma, the KWin script turns on right away, with no need to log out.
+It is listed in **System Settings > Window Management > KWin Scripts** as PC Wellbeing; turning it off there stops PC Wellbeing from seeing the focused app.
 
 On macOS, **Start at login** may open **System Settings > General > Login Items**, where you switch PC Wellbeing on.
 
@@ -190,9 +195,9 @@ Turn off **Start at login** in Settings > Permissions first, so nothing tries to
    ```
 3. Remove what PC Wellbeing set up for your user:
    ```sh
-   gnome-extensions uninstall pc-wellbeing@local
    rm -f ~/.config/autostart/io.github.soumadipmishra.PCWellbeing.desktop
    ```
+   Then remove the focus helper for your desktop, see [Removing the focus helper](#removing-the-focus-helper).
 4. To remove your data, delete `~/.local/share/pc-wellbeing`.
 
 ### AppImage
@@ -201,19 +206,37 @@ Turn off **Start at login** in Settings > Permissions first, so nothing tries to
 2. Delete the `.AppImage` file.
 3. Remove what PC Wellbeing set up for your user:
    ```sh
-   gnome-extensions uninstall pc-wellbeing@local
    rm -f ~/.config/autostart/io.github.soumadipmishra.PCWellbeing.desktop
    rm -f ~/.local/share/applications/io.github.soumadipmishra.PCWellbeing.desktop
    rm -f ~/.local/share/icons/hicolor/256x256/apps/io.github.soumadipmishra.PCWellbeing.png
    ```
+   Then remove the focus helper for your desktop, see [Removing the focus helper](#removing-the-focus-helper).
 4. To remove your data, delete `~/.local/share/pc-wellbeing`.
+
+### Removing the focus helper
+
+On GNOME, remove the Shell extension:
+
+```sh
+gnome-extensions uninstall pc-wellbeing@local
+```
+
+On KDE Plasma, turn the KWin script off and delete it:
+
+```sh
+kwriteconfig6 --file kwinrc --group Plugins --key pc-wellbeingEnabled --delete
+qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript pc-wellbeing
+rm -r ~/.local/share/kwin/scripts/pc-wellbeing
+```
 
 ## Troubleshooting
 
 **Every app shows as "Unknown app" (Linux).**
-The GNOME Shell extension is not running.
-Open **Settings > Permissions**, click **Grant** on the GNOME Shell extension, and log out and back in if it says **Needs re-login**.
+The focus helper is not running.
+On GNOME, open **Settings > Permissions**, click **Grant** on the GNOME Shell extension, and log out and back in if it says **Needs re-login**.
 To check it from a terminal, run `gnome-extensions info pc-wellbeing@local`; its state should be `ACTIVE`.
+On KDE Plasma, click **Grant** on the KWin script, and check that PC Wellbeing is turned on in **System Settings > Window Management > KWin Scripts**.
+To check it from a terminal, run `qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.isScriptLoaded pc-wellbeing`; it should print `true`.
 
 **Opening PC Wellbeing does nothing, or shows an old window.**
 It is already running in the tray.

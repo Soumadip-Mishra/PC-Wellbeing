@@ -105,7 +105,8 @@ pub struct Live {
     pub tracker: TrackerStatus,
     /// UTC milliseconds, while tracking is paused.
     pub paused_until: Option<i64>,
-    /// The Shell extension does not answer, so apps show as Unknown app.
+    /// The focus helper (Shell extension or KWin script) does not answer, so
+    /// apps show as Unknown app.
     pub focus_missing: bool,
     pub breaks: BreakView,
     pub current: Option<CurrentApp>,

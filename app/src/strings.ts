@@ -135,7 +135,8 @@ export const strings = {
       "Another PC Wellbeing tracker, such as pcw-cli, is recording right now. This app takes over when it stops.",
     failed: (message: string) =>
       `Tracking stopped because of an error and restarts in 30 seconds. ${message}`,
-    unsupported: "Tracking is not available on this system yet. It works on Linux with GNOME, Windows and macOS.",
+    unsupported:
+      "Tracking is not available on this system yet. It works on Linux with GNOME or KDE Plasma, Windows and macOS.",
   },
 
   loadError: (message: string) => `Could not load this day: ${message}`,
@@ -229,6 +230,11 @@ export const strings = {
     shellExtension: {
       title: "GNOME Shell extension",
       reason: "Lets PC Wellbeing see which app is in focus. Without it, screen time shows as Unknown app.",
+    },
+    kwinScript: {
+      title: "KWin script",
+      reason:
+        "Lets PC Wellbeing see which app is in focus. Without it, screen time shows as Unknown app. It is listed in System Settings under Window Management > KWin Scripts.",
     },
     autostart: {
       title: "Start at login",

@@ -341,13 +341,15 @@ impl<P: Platform, B: BackgroundSource> Tracker<P, B> {
     }
 }
 
-/// The tracker for this OS: on GNOME, focus from the Shell extension and
-/// background activity from cgroups and PipeWire; on Windows, focus from
+/// The tracker for this OS: on Linux, focus from the GNOME Shell extension
+/// or the KWin script and background activity from cgroups and PipeWire; on
+/// Windows, focus from
 /// Win32 and background activity from process times and WASAPI; on macOS,
 /// focus from NSWorkspace and background activity from process times and
 /// Core Audio.
 #[cfg(target_os = "linux")]
-pub type SystemTracker = Tracker<platform::gnome::Gnome, platform::linux::LinuxBackground>;
+pub type SystemTracker =
+    Tracker<platform::linux_focus::LinuxFocus, platform::linux::LinuxBackground>;
 #[cfg(windows)]
 pub type SystemTracker =
     Tracker<platform::windows::Windows, platform::windows_background::WindowsBackground>;
@@ -358,7 +360,7 @@ pub type SystemTracker =
 pub type SystemTracker = Tracker<platform::Unsupported, platform::Unsupported>;
 
 /// Starts this OS's tracker. Fails when the focus sources are unreachable
-/// (on GNOME, the session bus) or the OS has no tracker yet (see
+/// (on Linux, the session bus) or the OS has no tracker yet (see
 /// [`platform::SUPPORTED`]). A background source that cannot start is
 /// returned as the second value, and the tracker then records foreground
 /// time only.
@@ -369,7 +371,7 @@ pub fn start_system(
 ) -> Result<(SystemTracker, Option<platform::PlatformError>), platform::PlatformError> {
     #[cfg(target_os = "linux")]
     let (focus, background) = (
-        platform::gnome::Gnome::connect()?,
+        platform::linux_focus::LinuxFocus::connect()?,
         platform::linux::LinuxBackground::start(),
     );
     #[cfg(windows)]

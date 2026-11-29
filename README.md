@@ -10,7 +10,7 @@ See where your screen time goes, apart from what runs in the background.
 ![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-2024-000000?logo=rust&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
-![Platforms](https://img.shields.io/badge/platform-Linux%20%28GNOME%29%20%7C%20Windows%20%7C%20macOS-4c8eda)
+![Platforms](https://img.shields.io/badge/platform-Linux%20%28GNOME%20%7C%20KDE%29%20%7C%20Windows%20%7C%20macOS-4c8eda)
 ![Version](https://img.shields.io/badge/version-0.1.0-3fb950)
 ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)
 
@@ -58,11 +58,12 @@ See where your screen time goes, apart from what runs in the background.
 
 | System | Status | Download |
 |---|---|---|
-| 🐧 Linux, GNOME 46 to 50 on Wayland | Tracks apps; test builds available | `.deb`, `.AppImage` |
+| 🐧 Linux, GNOME 46 to 50 or KDE Plasma 6, on Wayland | Tracks apps; test builds available, KDE being tested ([checklist](docs/testing-kde.md)) | `.deb`, `.AppImage` |
 | 🪟 Windows 10 and 11 | Unsigned test builds, being tested ([checklist](docs/testing-windows.md)) | `-setup.exe` |
 | 🍎 macOS 13 and later, Apple silicon and Intel | Unsigned test builds, being tested ([checklist](docs/testing-macos.md)) | `.dmg` |
 
-On Linux desktops other than GNOME, the app opens but cannot see which app is in focus.
+The same Linux packages work on GNOME and KDE Plasma.
+On other Linux desktops, the app opens but cannot see which app is in focus.
 
 ---
 
@@ -87,7 +88,8 @@ On first run, a short setup asks for your calendar (time zone, day start, week s
 
 | System | Permissions |
 |---|---|
-| Linux | GNOME Shell extension (needs one log out and back in), Start at login |
+| Linux (GNOME) | GNOME Shell extension (needs one log out and back in), Start at login |
+| Linux (KDE Plasma) | KWin script (turns on right away), Start at login |
 | Windows | Notifications, Start at login |
 | macOS | Notifications, Start at login, and Accessibility only while window title recording is on |
 
@@ -101,15 +103,15 @@ Every 5 seconds it also looks for apps working in the background: an app counts 
 
 How each system reports focus, idle time, and background work:
 
-| | Linux (GNOME on Wayland) | Windows | macOS |
-|---|---|---|---|
-| **App in focus** | A small bundled GNOME Shell extension, over D-Bus | Win32 | NSWorkspace |
-| **Idle and lock** | Mutter's idle monitor and the GNOME screensaver | Win32 | The window server's input counters and the login session |
-| **Background CPU** | cgroups | Process times | Process times |
-| **Background audio** | PipeWire | WASAPI | Core Audio |
-| **Start at login** | `~/.config/autostart` | The per-user Run key | SMAppService |
+| | Linux (GNOME on Wayland) | Linux (KDE Plasma 6) | Windows | macOS |
+|---|---|---|---|---|
+| **App in focus** | A small bundled GNOME Shell extension, over D-Bus | A small bundled KWin script, over D-Bus | Win32 | NSWorkspace |
+| **Idle and lock** | Mutter's idle monitor and the GNOME screensaver | The Wayland idle-notify protocol and the freedesktop screensaver | Win32 | The window server's input counters and the login session |
+| **Background CPU** | cgroups | cgroups | Process times | Process times |
+| **Background audio** | PipeWire | PipeWire | WASAPI | Core Audio |
+| **Start at login** | `~/.config/autostart` | `~/.config/autostart` | The per-user Run key | SMAppService |
 
-GNOME on Wayland gives apps no way to see the focused window, which is why Linux needs the Shell extension.
+Wayland gives apps no way to see the focused window, which is why Linux needs the Shell extension on GNOME and the KWin script on KDE Plasma.
 Window titles are never recorded unless you turn on **Record window titles** in Settings.
 
 ---
@@ -152,7 +154,8 @@ Window titles are never recorded unless you turn on **Record window titles** in 
 
 - **🗄️ SQLite** through **rusqlite** (bundled): spans, categories, and settings, with migrations.
 - **🕰️ jiff:** time zones and calendar grouping of days and weeks.
-- **🐧 zbus:** D-Bus calls to GNOME Shell, Mutter, and the screensaver on Linux.
+- **🐧 zbus:** D-Bus calls to GNOME Shell, Mutter, KWin, PowerDevil, and the screensaver on Linux.
+- **🐧 wayland-client:** idle time from the compositor on KDE Plasma.
 - **🪟 windows-rs:** Win32, WASAPI, and registry calls on Windows.
 - **🍎 objc2:** AppKit, Core Audio, Accessibility, and SMAppService calls on macOS.
 
@@ -176,6 +179,7 @@ PC-Wellbeing/
 │   │   └── src/platform/     Focus, idle, background, and permissions per system
 │   └── pcw-cli/              Command-line tracker and inspector
 ├── gnome-extension/          GNOME Shell extension that reports the focused app
+├── kwin-script/              KWin script that reports the focused app on KDE Plasma
 ├── scripts/                  Helper scripts, such as installing the extension
 ├── docs/                     Installation guide and testing checklists
 └── .github/                  CI, release workflow, and release notes
@@ -207,17 +211,18 @@ PC-Wellbeing/
 ```sh
 git clone https://github.com/Soumadip-Mishra/PC-Wellbeing.git
 cd PC-Wellbeing
-./scripts/install-gnome-extension.sh   # Linux only
+./scripts/install-gnome-extension.sh   # GNOME only
 cd app
 npm install
 npm run tauri dev
 ```
 
-On Linux, if the script says enabling the extension failed, log out and back in, then run `gnome-extensions enable pc-wellbeing@local`.
-Without the extension, total screen time still records, but every app shows as "Unknown app".
+On GNOME, if the script says enabling the extension failed, log out and back in, then run `gnome-extensions enable pc-wellbeing@local`.
+On KDE Plasma, skip the script and click **Grant** on the KWin script card in the app instead; it installs the repository's copy and turns it on right away.
+Without the extension or script, total screen time still records, but every app shows as "Unknown app".
 
 The app opens its window and adds a tray icon.
-Ubuntu shows tray icons out of the box; stock GNOME needs an AppIndicator extension for them.
+Ubuntu and KDE Plasma show tray icons out of the box; stock GNOME needs an AppIndicator extension for them.
 
 ### Commands
 

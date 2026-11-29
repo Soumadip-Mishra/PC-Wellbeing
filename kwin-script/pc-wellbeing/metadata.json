@@ -1,0 +1,15 @@
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Description": "Tells the PC Wellbeing app which app is focused. Shipped inside PC Wellbeing; it does nothing on its own and never touches the network.",
+        "EnabledByDefault": false,
+        "Icon": "preferences-system-time",
+        "Id": "pc-wellbeing",
+        "License": "GPL-3.0-or-later",
+        "Name": "PC Wellbeing",
+        "Version": "1",
+        "Website": "https://github.com/Soumadip-Mishra/PC-Wellbeing"
+    },
+    "X-Plasma-API": "javascript",
+    "X-Plasma-MainScript": "code/main.js"
+}

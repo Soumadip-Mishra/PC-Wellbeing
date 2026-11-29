@@ -26,6 +26,8 @@ pub fn data_dirs() -> Vec<PathBuf> {
 /// The `[Desktop Entry]` keys PC Wellbeing uses.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct DesktopEntry {
+    /// The untranslated `Name`.
+    pub name: Option<String>,
     pub no_display: bool,
     pub startup_wm_class: Option<String>,
     /// An icon name to look up in the icon theme, or an absolute path.
@@ -48,6 +50,7 @@ impl DesktopEntry {
             };
             let value = value.trim();
             match key.trim() {
+                "Name" if !value.is_empty() => entry.name = Some(value.to_owned()),
                 "NoDisplay" => entry.no_display = value == "true",
                 "StartupWMClass" => entry.startup_wm_class = Some(value.to_owned()),
                 "Icon" if !value.is_empty() => entry.icon = Some(value.to_owned()),
@@ -251,13 +254,14 @@ mod tests {
     #[test]
     fn parses_only_the_main_group() {
         let entry = DesktopEntry::parse(
-            "[Desktop Entry]\nName=Firefox\nIcon = firefox\nNoDisplay=true\n\
+            "[Desktop Entry]\nName=Firefox\nName[de]=Feuerfuchs\nIcon = firefox\nNoDisplay=true\n\
              Categories=Network; WebBrowser;\n\
-             [Desktop Action new]\nIcon=other\nStartupWMClass=x\nCategories=Game;\n",
+             [Desktop Action new]\nName=New Window\nIcon=other\nStartupWMClass=x\nCategories=Game;\n",
         );
         assert_eq!(
             entry,
             DesktopEntry {
+                name: Some("Firefox".into()),
                 no_display: true,
                 startup_wm_class: None,
                 icon: Some("firefox".into()),

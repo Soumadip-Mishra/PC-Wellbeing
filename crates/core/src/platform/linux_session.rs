@@ -35,13 +35,13 @@ const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 /// The app ID, used as the autostart entry's file name.
 pub const DESKTOP_ID: &str = "io.github.soumadipmishra.PCWellbeing";
 
-fn session() -> Result<Connection, PermissionError> {
+pub(super) fn session() -> Result<Connection, PermissionError> {
     zbus::block_on(Connection::session())
         .map_err(|e| PermissionError(format!("the session bus is unreachable: {e}")))
 }
 
 /// Calls a method with one string argument.
-fn call_with<R>(
+pub(super) fn call_with<R>(
     conn: &Connection,
     (dest, path, iface): (&str, &str, &str),
     method: &str,
@@ -247,20 +247,20 @@ fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Installs the extension from `src` into `extensions_dir`, replacing an
-/// older copy. Returns whether anything changed. Temporary copies are kept
-/// outside `extensions_dir`, where the Shell would mistake them for
-/// extensions.
-fn install(src: &Path, extensions_dir: &Path) -> io::Result<bool> {
-    let dest = extensions_dir.join(EXTENSION_UUID);
+/// Installs the folder `src` as `dir/name`, replacing an older copy, for
+/// the Shell extension and the KWin script. Returns whether anything
+/// changed. Temporary copies are kept outside `dir`, where the Shell or
+/// KWin would mistake them for extensions or scripts.
+pub(super) fn install(src: &Path, dir: &Path, name: &str) -> io::Result<bool> {
+    let dest = dir.join(name);
     if dest.is_dir() && same_tree(src, &dest)? {
         return Ok(false);
     }
-    fs::create_dir_all(extensions_dir)?;
-    let staging = extensions_dir.parent().unwrap_or(extensions_dir);
+    fs::create_dir_all(dir)?;
+    let staging = dir.parent().unwrap_or(dir);
     let pid = std::process::id();
-    let new = staging.join(format!(".{EXTENSION_UUID}.new-{pid}"));
-    let old = staging.join(format!(".{EXTENSION_UUID}.old-{pid}"));
+    let new = staging.join(format!(".{name}.new-{pid}"));
+    let old = staging.join(format!(".{name}.old-{pid}"));
     for leftover in [&new, &old] {
         if leftover.exists() {
             fs::remove_dir_all(leftover)?;
@@ -329,7 +329,7 @@ impl Permission for ShellExtension {
         let mut changed = false;
         if !system_copy {
             match &self.source {
-                Some(src) => changed = install(src, &user_dir)?,
+                Some(src) => changed = install(src, &user_dir, EXTENSION_UUID)?,
                 None if !installed() => {
                     return Err(PermissionError(
                         "this build of PC Wellbeing does not include the GNOME extension".into(),
@@ -795,16 +795,16 @@ mod tests {
         fs::write(src.join("extension.js"), "v1").unwrap();
         let extensions = root.join("gnome-shell/extensions");
 
-        assert!(install(&src, &extensions).unwrap());
+        assert!(install(&src, &extensions, EXTENSION_UUID).unwrap());
         let dest = extensions.join(EXTENSION_UUID);
         assert_eq!(fs::read_to_string(dest.join("extension.js")).unwrap(), "v1");
         assert!(
-            !install(&src, &extensions).unwrap(),
+            !install(&src, &extensions, EXTENSION_UUID).unwrap(),
             "unchanged files are left alone"
         );
 
         fs::write(src.join("extension.js"), "v2").unwrap();
-        assert!(install(&src, &extensions).unwrap());
+        assert!(install(&src, &extensions, EXTENSION_UUID).unwrap());
         assert_eq!(fs::read_to_string(dest.join("extension.js")).unwrap(), "v2");
         // Nothing but the extension itself is left in the extensions folder.
         let names: Vec<_> = fs::read_dir(&extensions)

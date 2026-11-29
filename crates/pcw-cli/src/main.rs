@@ -292,10 +292,17 @@ fn stop_requested(stop: &mpsc::Receiver<()>, timeout: std::time::Duration) -> bo
 /// What to check when the focused app cannot be read.
 #[cfg(target_os = "linux")]
 fn focus_hint() -> String {
-    format!(
-        "Is the {} extension enabled? ",
-        pcw_core::platform::gnome::EXTENSION_UUID
-    )
+    use pcw_core::platform::linux_focus::Desktop;
+    match Desktop::current() {
+        Desktop::Kde => format!(
+            "Is the {} KWin script enabled? ",
+            pcw_core::platform::kde::SCRIPT_ID
+        ),
+        Desktop::Gnome | Desktop::Other => format!(
+            "Is the {} extension enabled? ",
+            pcw_core::platform::gnome::EXTENSION_UUID
+        ),
+    }
 }
 
 #[cfg(not(target_os = "linux"))]

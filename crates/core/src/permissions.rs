@@ -12,6 +12,8 @@ use std::path::PathBuf;
 pub enum PermissionId {
     /// The bundled GNOME Shell extension that reports the focused app.
     ShellExtension,
+    /// The bundled KWin script that reports the focused app on KDE Plasma.
+    KwinScript,
     /// Starting at login, so tracking covers the whole day.
     Autostart,
     /// Showing break reminders as desktop notifications (Windows and macOS,
@@ -26,6 +28,7 @@ impl PermissionId {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ShellExtension => "shellExtension",
+            Self::KwinScript => "kwinScript",
             Self::Autostart => "autostart",
             Self::Notifications => "notifications",
             Self::WindowTitles => "windowTitles",
@@ -35,6 +38,7 @@ impl PermissionId {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "shellExtension" => Some(Self::ShellExtension),
+            "kwinScript" => Some(Self::KwinScript),
             "autostart" => Some(Self::Autostart),
             "notifications" => Some(Self::Notifications),
             "windowTitles" => Some(Self::WindowTitles),
@@ -100,6 +104,8 @@ pub trait Permission: Send + Sync {
 pub struct Context {
     /// The Shell extension shipped with the app, if it is bundled.
     pub extension_dir: Option<PathBuf>,
+    /// The KWin script shipped with the app, if it is bundled.
+    pub kwin_script_dir: Option<PathBuf>,
     /// The program to start at login.
     pub executable: PathBuf,
 }
@@ -127,14 +133,21 @@ pub fn running_appimage() -> Option<PathBuf> {
 /// hidden in the tray.
 pub const AUTOSTART_FLAG: &str = "--autostart";
 
-/// The permissions this OS needs, in the order they are shown.
+/// The permissions this OS needs, in the order they are shown. On Linux the
+/// focus helper depends on the desktop: a Shell extension on GNOME, a KWin
+/// script on KDE Plasma.
 #[cfg(target_os = "linux")]
 pub fn system_permissions(context: &Context) -> Vec<Box<dyn Permission>> {
+    use crate::platform::kde_session::KwinScript;
+    use crate::platform::linux_focus::Desktop;
     use crate::platform::linux_session::{Autostart, ShellExtension};
-    vec![
-        Box::new(ShellExtension::new(context.extension_dir.clone())),
-        Box::new(Autostart::new(context.executable.clone())),
-    ]
+    let focus: Box<dyn Permission> = match Desktop::current() {
+        Desktop::Kde => Box::new(KwinScript::new(context.kwin_script_dir.clone())),
+        Desktop::Gnome | Desktop::Other => {
+            Box::new(ShellExtension::new(context.extension_dir.clone()))
+        }
+    };
+    vec![focus, Box::new(Autostart::new(context.executable.clone()))]
 }
 
 #[cfg(windows)]

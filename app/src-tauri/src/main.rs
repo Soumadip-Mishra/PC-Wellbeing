@@ -107,20 +107,21 @@ impl Listener for UiListener {
     }
 }
 
-/// The Shell extension shipped with the app, or in development the copy in
-/// the repository.
+/// A focus helper shipped with the app as `<folder>/<name>`, or in
+/// development the copy in the repository: the GNOME Shell extension or the
+/// KWin script.
 #[cfg(target_os = "linux")]
-fn extension_dir<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
-    use pcw_core::platform::gnome::EXTENSION_UUID;
+fn bundled_helper<R: Runtime>(app: &AppHandle<R>, folder: &str, name: &str) -> Option<PathBuf> {
     let bundled = app
         .path()
         .resource_dir()
         .ok()
-        .map(|dir| dir.join("gnome-extension").join(EXTENSION_UUID));
+        .map(|dir| dir.join(folder).join(name));
     let repo = cfg!(debug_assertions).then(|| {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../gnome-extension")
-            .join(EXTENSION_UUID)
+            .join("../..")
+            .join(folder)
+            .join(name)
     });
     [bundled, repo]
         .into_iter()
@@ -128,8 +129,27 @@ fn extension_dir<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
         .find(|dir| dir.join("metadata.json").is_file())
 }
 
+#[cfg(target_os = "linux")]
+fn extension_dir<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+    bundled_helper(
+        app,
+        "gnome-extension",
+        pcw_core::platform::gnome::EXTENSION_UUID,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn kwin_script_dir<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+    bundled_helper(app, "kwin-script", pcw_core::platform::kde::SCRIPT_ID)
+}
+
 #[cfg(not(target_os = "linux"))]
 fn extension_dir<R: Runtime>(_app: &AppHandle<R>) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+fn kwin_script_dir<R: Runtime>(_app: &AppHandle<R>) -> Option<PathBuf> {
     None
 }
 
@@ -181,6 +201,7 @@ fn main() {
             }
             let context = Context {
                 extension_dir: extension_dir(app.handle()),
+                kwin_script_dir: kwin_script_dir(app.handle()),
                 executable: Context::current_executable()?,
             };
             app.manage(AppState {
